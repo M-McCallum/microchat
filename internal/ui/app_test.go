@@ -163,9 +163,9 @@ func TestInterruptDiscardsStaleStream(t *testing.T) {
 		_, c := app.Update(msg)
 		queue = append(queue, runCmd(c)...)
 	}
-	if !app.chat.streaming || app.chat.pending.String() != "partial" {
+	if !app.chat.streaming || string(app.chat.pending) != "partial" {
 		t.Fatalf("expected in-flight stream with partial text, got streaming=%v pending=%q",
-			app.chat.streaming, app.chat.pending.String())
+			app.chat.streaming, app.chat.pending)
 	}
 
 	// Esc interrupts: partial text is kept, marked interrupted.

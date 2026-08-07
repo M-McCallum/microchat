@@ -42,12 +42,14 @@ type chatModel struct {
 	toolRounds    int    // rounds used for the current user message
 	runningTool   string // shown in the status bar while tools execute
 
-	// streaming state; gen invalidates events from interrupted requests
+	// streaming state; gen invalidates events from interrupted requests.
+	// pending is []byte, NOT strings.Builder: chatModel is copied by value
+	// on every Update, and a copied non-zero Builder panics on write.
 	gen         int
 	streaming   bool
 	streamCh    <-chan api.StreamEvent
 	cancel      context.CancelFunc
-	pending     strings.Builder
+	pending     []byte
 	streamStart time.Time
 
 	undo      []string
@@ -169,7 +171,7 @@ func (m chatModel) Update(msg tea.Msg) (chatModel, tea.Cmd) {
 		if msg.gen != m.gen {
 			return m, nil
 		}
-		m.pending.WriteString(msg.text)
+		m.pending = append(m.pending, msg.text...)
 		m.refreshViewport(false)
 		return m, pumpCmd(m.streamCh, m.gen)
 
@@ -353,7 +355,7 @@ func (m *chatModel) send() tea.Cmd {
 	m.gen++
 	m.toolRounds = 0
 	m.streaming = true
-	m.pending.Reset()
+	m.pending = nil
 	m.streamStart = time.Now()
 	m.refreshViewport(true)
 
@@ -436,10 +438,10 @@ func (m *chatModel) interrupt(keepPartial bool) {
 	m.gen++
 	m.streaming = false
 	m.runningTool = ""
-	if keepPartial && m.pending.Len() > 0 {
-		m.sess.AddAssistantMessage(m.pending.String(), nil, true)
+	if keepPartial && len(m.pending) > 0 {
+		m.sess.AddAssistantMessage(string(m.pending), nil, true)
 	}
-	m.pending.Reset()
+	m.pending = nil
 	m.refreshViewport(false)
 }
 
@@ -447,8 +449,8 @@ func (m chatModel) finishStream(msg streamDoneMsg) (chatModel, tea.Cmd) {
 	// The model wants tools: record the request, execute locally, continue.
 	if msg.err == nil && len(msg.toolCalls) > 0 && m.toolRounds < m.maxToolRounds {
 		m.toolRounds++
-		content := m.pending.String()
-		m.pending.Reset()
+		content := string(m.pending)
+		m.pending = nil
 		m.sess.AddAssistantToolCalls(content, msg.toolCalls, msg.usage)
 		m.runningTool = describeToolCalls(msg.toolCalls)
 		m.refreshViewport(false)
@@ -460,8 +462,8 @@ func (m chatModel) finishStream(msg streamDoneMsg) (chatModel, tea.Cmd) {
 
 	m.streaming = false
 	m.runningTool = ""
-	content := m.pending.String()
-	m.pending.Reset()
+	content := string(m.pending)
+	m.pending = nil
 
 	if msg.err == nil && len(msg.toolCalls) > 0 {
 		// Round cap hit: don't execute, surface what we have.
@@ -497,7 +499,7 @@ func (m chatModel) continueWithToolResults(msg toolResultsMsg) (chatModel, tea.C
 		m.sess.AddToolResult(r.callID, r.name, r.content)
 	}
 	m.runningTool = ""
-	m.pending.Reset()
+	m.pending = nil
 	m.refreshViewport(false)
 	return m, tea.Batch(
 		startStreamCmd(m.client, m.buildRequest(), m.gen),
@@ -607,9 +609,9 @@ func (m *chatModel) renderTranscript() string {
 	}
 
 	if m.streaming {
-		if m.pending.Len() > 0 {
+		if len(m.pending) > 0 {
 			b.WriteString("\n" + assistantLabel + "\n")
-			b.WriteString(wrap.Inherit(m.st.Text).Render(m.pending.String()) + "\n")
+			b.WriteString(wrap.Inherit(m.st.Text).Render(string(m.pending)) + "\n")
 		} else if m.runningTool == "" && m.toolRounds == 0 {
 			b.WriteString("\n" + assistantLabel + "\n")
 		}
