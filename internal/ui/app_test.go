@@ -1,0 +1,259 @@
+package ui
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/mitchcrum/microchat/internal/api"
+	"github.com/mitchcrum/microchat/internal/config"
+	"github.com/mitchcrum/microchat/internal/session"
+)
+
+// drive feeds messages through the real Update loop, executing every
+// returned command (including batches) until the queue drains. This
+// exercises the same paths a live terminal session would, minus rendering.
+func drive(t *testing.T, app *App, msgs ...tea.Msg) {
+	t.Helper()
+	queue := append([]tea.Msg{}, msgs...)
+	for steps := 0; len(queue) > 0; steps++ {
+		if steps > 10000 {
+			t.Fatal("update loop did not settle")
+		}
+		msg := queue[0]
+		queue = queue[1:]
+		var cmd tea.Cmd
+		_, cmd = app.Update(msg)
+		queue = append(queue, runCmd(cmd)...)
+	}
+}
+
+func runCmd(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if msg == nil {
+		return nil
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range batch {
+			out = append(out, runCmd(c)...)
+		}
+		return out
+	}
+	return []tea.Msg{msg}
+}
+
+func typeKeys(s string) []tea.Msg {
+	var out []tea.Msg
+	for _, r := range s {
+		out = append(out, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	return out
+}
+
+func newTestApp(t *testing.T, srvURL string) *App {
+	t.Helper()
+	client := api.NewClient("test-token").WithBaseURL(srvURL)
+	store := session.NewStore(t.TempDir())
+	cfg := config.Default()
+	sess := session.New("test/model", "prov",
+		&api.Pricing{Input: 1, Output: 2}, 128000, false,
+		session.GenParams{Temperature: 0.7, MaxTokens: 100})
+	return NewApp(cfg, client, store, t.TempDir(), sess, false)
+}
+
+func TestChatEndToEnd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"there!\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	app := newTestApp(t, srv.URL)
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	drive(t, app, typeKeys("hi there")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+
+	s := app.chat.sess
+	if len(s.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2 (user+assistant): %+v", len(s.Messages), s.Messages)
+	}
+	if s.Messages[1].Content != "Hello there!" {
+		t.Errorf("assistant said %q", s.Messages[1].Content)
+	}
+	if u := s.Messages[1].Usage; u == nil || u.PromptTokens != 10 || u.Estimated {
+		t.Errorf("usage = %+v", s.Messages[1].Usage)
+	}
+	// 10 * 1/1e6 + 4 * 2/1e6
+	if want := 18e-6; s.Totals.CostUSD != want {
+		t.Errorf("cost = %v, want %v", s.Totals.CostUSD, want)
+	}
+	if app.chat.streaming {
+		t.Error("still streaming after done")
+	}
+
+	// The transcript view should include both sides of the exchange
+	// (strip ANSI codes — glamour styles individual characters).
+	view := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(app.View(), "")
+	if !strings.Contains(view, "hi there") || !strings.Contains(view, "Hello there!") {
+		t.Errorf("view missing conversation content:\n%s", view)
+	}
+
+	// Autosave: session must be on disk with both messages.
+	loaded, err := app.store.Load(s.ID)
+	if err != nil {
+		t.Fatalf("session not saved: %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Errorf("saved messages = %d", len(loaded.Messages))
+	}
+}
+
+func TestInterruptDiscardsStaleStream(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	app := newTestApp(t, srv.URL)
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	drive(t, app, typeKeys("q")...)
+
+	// Send, then manually pump only until the first delta arrives.
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	queue := runCmd(cmd)
+	for len(queue) > 0 {
+		msg := queue[0]
+		queue = queue[1:]
+		if _, ok := msg.(streamDeltaMsg); ok {
+			app.Update(msg)
+			queue = nil
+			break
+		}
+		_, c := app.Update(msg)
+		queue = append(queue, runCmd(c)...)
+	}
+	if !app.chat.streaming || app.chat.pending.String() != "partial" {
+		t.Fatalf("expected in-flight stream with partial text, got streaming=%v pending=%q",
+			app.chat.streaming, app.chat.pending.String())
+	}
+
+	// Esc interrupts: partial text is kept, marked interrupted.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	s := app.chat.sess
+	if app.chat.streaming {
+		t.Error("still streaming after esc")
+	}
+	if len(s.Messages) != 2 || !s.Messages[1].Interrupted || s.Messages[1].Content != "partial" {
+		t.Errorf("interrupted message not recorded: %+v", s.Messages)
+	}
+
+	// A stale done event from the old generation must be ignored.
+	before := len(s.Messages)
+	drive(t, app, streamDoneMsg{gen: app.chat.gen - 1, usage: &api.Usage{PromptTokens: 99}})
+	if len(s.Messages) != before {
+		t.Error("stale stream event mutated the session")
+	}
+}
+
+func TestOverlaysAndSettings(t *testing.T) {
+	app := newTestApp(t, "http://unused")
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	// Ctrl+P opens the picker; esc returns to chat.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyCtrlP})
+	if app.mode != modePicker {
+		t.Fatalf("mode = %v, want picker", app.mode)
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.mode != modeChat {
+		t.Fatalf("esc did not return to chat")
+	}
+
+	// Feed the picker a model list and select the first one.
+	models := []api.Model{{
+		ID:           "org/picked",
+		Architecture: api.Architecture{OutputModalities: []string{"text"}},
+		Providers: []api.Provider{
+			{Name: "spendy", Status: "live", Pricing: &api.Pricing{Input: 5, Output: 9}},
+			{Name: "bargain", Status: "live", Pricing: &api.Pricing{Input: 0.1, Output: 0.2}, ContextLength: 4096},
+		},
+	}}
+	drive(t, app, modelsLoadedMsg{models: models})
+	drive(t, app, tea.KeyMsg{Type: tea.KeyCtrlP})
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	s := app.chat.sess
+	if s.Model != "org/picked" || s.Provider != "bargain" || s.Pricing.Input != 0.1 {
+		t.Errorf("picker chose %s:%s %+v, want org/picked:bargain", s.Model, s.Provider, s.Pricing)
+	}
+	if app.mode != modeChat {
+		t.Error("not back in chat after pick")
+	}
+
+	// Settings: change temperature via the overlay.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyCtrlS})
+	if app.mode != modeSettings {
+		t.Fatalf("mode = %v, want settings", app.mode)
+	}
+	app.settings.inputs[fieldTemperature].SetValue("0.1")
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.chat.sess.Params.Temperature != 0.1 {
+		t.Errorf("temperature = %v, want 0.1", app.chat.sess.Params.Temperature)
+	}
+}
+
+func TestUndoAndHistoryRecall(t *testing.T) {
+	app := newTestApp(t, "http://unused")
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	drive(t, app, typeKeys("hello")...)
+	if got := app.chat.ta.Value(); got != "hello" {
+		t.Fatalf("input = %q", got)
+	}
+	// Esc clears; ctrl+z brings it back.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if app.chat.ta.Value() != "" {
+		t.Fatal("esc did not clear input")
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyCtrlZ})
+	if got := app.chat.ta.Value(); got != "hello" {
+		t.Errorf("undo restored %q, want hello", got)
+	}
+
+	// History recall: with prior user messages and empty input, ↑ recalls.
+	app.chat.sess.AddUserMessage("first question")
+	app.chat.sess.AddUserMessage("second question")
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc}) // clear "hello"
+	drive(t, app, tea.KeyMsg{Type: tea.KeyUp})
+	if got := app.chat.ta.Value(); got != "second question" {
+		t.Errorf("recall = %q, want second question", got)
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyUp})
+	if got := app.chat.ta.Value(); got != "first question" {
+		t.Errorf("recall = %q, want first question", got)
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyDown})
+	drive(t, app, tea.KeyMsg{Type: tea.KeyDown})
+	if got := app.chat.ta.Value(); got != "" {
+		t.Errorf("down past newest should clear, got %q", got)
+	}
+}

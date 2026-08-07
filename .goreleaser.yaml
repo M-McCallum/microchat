@@ -1,0 +1,32 @@
+version: 2
+
+project_name: microchat
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+# Uncomment and point at a tap repo to publish via Homebrew:
+# brews:
+#   - repository:
+#       owner: mitchcrum
+#       name: homebrew-tap
+#     homepage: https://github.com/mitchcrum/microchat
+#     description: TUI chat client for Hugging Face Inference Providers

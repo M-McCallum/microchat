@@ -1,0 +1,99 @@
+# microchat
+
+A lightweight terminal chat client for open models served through
+[Hugging Face Inference Providers](https://huggingface.co/docs/inference-providers).
+One HF token gets you every provider (Groq, Together, Fireworks, DeepInfra,
+Cerebras, Novita, …) with no markup, and microchat always shows you who's
+cheapest before you spend a cent.
+
+- **Model picker** — live list of popular open models, ranked by Hub trending,
+  with per-provider pricing/context/latency; the cheapest provider is
+  preselected, `→` expands the full provider list.
+- **Streaming chat** with Claude-Code-style controls (`esc` to interrupt,
+  double `ctrl+c` to quit, `ctrl+z` undo, `↑` recalls previous messages).
+- **Saved sessions** — every conversation is autosaved; `microchat -c`
+  resumes the latest, `microchat -r` opens a picker.
+- **Cost tracking** — token counts and dollar cost per response and per
+  session in the status bar (`~` marks estimates when a provider omits usage).
+- **Themeable** — built-in `dark`, `light`, and `hf` themes plus user themes
+  in the config file.
+- Markdown-rendered replies, `ctrl+y` copy, `ctrl+e` export to markdown.
+
+Works on macOS and Linux. Single static binary, no runtime deps.
+
+## Install
+
+```sh
+go install github.com/mitchcrum/microchat@latest
+# or from a checkout:
+make install
+```
+
+## Setup
+
+Create a fine-grained token with the **"Make calls to Inference Providers"**
+permission at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained), then either:
+
+```sh
+export HF_TOKEN=hf_...
+```
+
+or add `token = "hf_..."` to `~/.config/microchat/config.toml`, or just be
+logged in with the `hf` CLI — microchat finds its stored token automatically.
+
+## Usage
+
+```sh
+microchat              # new session with your default model
+microchat -c           # continue the most recent session
+microchat -r           # pick a session to resume
+microchat -m org/model # start with a specific model
+```
+
+### Keys
+
+| Key | Action |
+|---|---|
+| `enter` | send |
+| `alt+enter` / `ctrl+j` | newline (or end a line with `\`) |
+| `esc` | interrupt stream / clear input / back |
+| `ctrl+c` ×2 | quit (single press clears/interrupts) |
+| `ctrl+d` | quit (empty input) |
+| `ctrl+z` | undo in input |
+| `↑` on empty input | recall previous messages |
+| `ctrl+p` | model & provider picker |
+| `ctrl+r` | session picker |
+| `ctrl+s` | settings (temperature, max tokens, system prompt) |
+| `ctrl+y` | copy last response |
+| `ctrl+e` | export conversation to markdown |
+| `ctrl+n` | new session |
+| `?` | help |
+
+Slash commands: `/model` `/resume` `/settings` `/clear` `/copy` `/export` `/help`
+
+## Config
+
+`~/.config/microchat/config.toml` (all keys optional):
+
+```toml
+theme = "dark"                 # dark | light | hf | a [themes.*] name below
+default_model = "openai/gpt-oss-120b"
+default_provider = "cheapest"  # or a provider name like "groq"
+
+[params]
+temperature = 0.7
+max_tokens = 4096
+system_prompt = ""
+
+[keys]                         # rebind any action
+copy_response = "ctrl+b"
+
+[themes.solar]                 # custom theme; unset roles inherit from dark
+accent = "#b58900"
+user = "#268bd2"
+assistant = "#859900"
+# roles: accent user assistant text dim border status_bg status_fg error spinner glamour
+```
+
+Sessions are stored in `~/.local/share/microchat/sessions/`, the trending
+cache in `~/.cache/microchat/`. XDG variables are respected on both platforms.
