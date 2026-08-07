@@ -25,6 +25,7 @@ const (
 	modeSessions
 	modeSettings
 	modeToken
+	modePerm
 )
 
 type App struct {
@@ -34,6 +35,7 @@ type App struct {
 	sessions sessionsModel
 	settings settingsModel
 	token    tokenModel
+	perm     permModel
 	showHelp bool
 
 	cfg      *config.Config
@@ -55,7 +57,10 @@ func NewApp(cfg *config.Config, client *api.Client, store *session.Store,
 	st := theme.Resolve(cfg.Theme, cfg.Themes).Styles()
 	km := config.KeymapFromConfig(cfg.Keys)
 
-	reg := tools.Default(tools.Options{TavilyKey: cfg.Tools.TavilyKey})
+	reg := tools.Default(tools.Options{
+		TavilyKey:  cfg.Tools.TavilyKey,
+		Filesystem: cfg.Tools.Filesystem,
+	})
 	a := &App{
 		cfg: cfg, km: km, st: st,
 		client: client, store: store, cacheDir: cacheDir,
@@ -64,6 +69,7 @@ func NewApp(cfg *config.Config, client *api.Client, store *session.Store,
 		sessions: newSessionsModel(st),
 		settings: newSettingsModel(st),
 		token:    newTokenModel(st),
+		perm:     newPermModel(st),
 	}
 	switch {
 	case needsToken:
@@ -96,6 +102,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.sessions.setSize(msg.Width, msg.Height-1)
 		a.settings.setSize(msg.Width, msg.Height)
 		a.token.setSize(msg.Width, msg.Height)
+		a.perm.setSize(msg.Width, msg.Height)
 		return a, nil
 
 	case tea.KeyMsg:
@@ -125,6 +132,18 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// when an overlay is open.
 	case streamStartedMsg, streamDeltaMsg, streamDoneMsg, toolResultsMsg,
 		clipboardResultMsg, exportedMsg, sessionSavedMsg:
+		var cmd tea.Cmd
+		a.chat, cmd = a.chat.Update(msg)
+		return a, cmd
+
+	// Filesystem permission flow: chat parks the tool calls and asks; the
+	// overlay's decision goes back to chat, which resumes the tool loop.
+	case permPromptMsg:
+		a.perm.open(msg.gen, msg.requests, a.chat.perms)
+		a.mode = modePerm
+		return a, nil
+	case permDecidedMsg:
+		a.mode = modeChat
 		var cmd tea.Cmd
 		a.chat, cmd = a.chat.Update(msg)
 		return a, cmd
@@ -167,13 +186,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.Model, s.Provider = msg.model, msg.provider
 		s.Pricing, s.CtxLen, s.IsFree = msg.pricing, msg.ctxLen, msg.isFree
 		s.SupportsTools = msg.supportsTools
+		s.AcceptsImages = msg.acceptsImages
 		a.chat.setNotice(fmt.Sprintf("using %s via %s", shortModel(msg.model), msg.provider), false)
 		a.chat.refreshViewport(false)
 		a.mode = modeChat
+		cmds := []tea.Cmd{saveStateCmd(msg.model, msg.provider)}
 		if len(s.Messages) > 0 {
-			return a, saveCmd(a.store, s)
+			cmds = append(cmds, saveCmd(a.store, s))
 		}
-		return a, nil
+		return a, tea.Batch(cmds...)
 
 	case sessionPickedMsg:
 		a.chat.setSession(msg.sess)
@@ -225,8 +246,9 @@ func (a *App) handleGlobalKey(msg tea.KeyMsg) (bool, tea.Model, tea.Cmd) {
 
 	// On the token screen, only quit keys are global — everything else
 	// (incl. "?" and ctrl+p, which could be part of a pasted token) goes to
-	// the token input.
-	if a.mode == modeToken {
+	// the token input. The permission prompt likewise must not be escapable
+	// into another overlay mid-decision.
+	if a.mode == modeToken || a.mode == modePerm {
 		return false, a, nil
 	}
 
@@ -271,6 +293,8 @@ func (a *App) routeToActive(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.settings, cmd = a.settings.Update(msg)
 	case modeToken:
 		a.token, cmd = a.token.Update(msg)
+	case modePerm:
+		a.perm, cmd = a.perm.Update(msg)
 	}
 	return a, cmd
 }
@@ -290,6 +314,7 @@ func (a *App) newSession() tea.Cmd {
 	old := a.chat.sess
 	s := session.New(old.Model, old.Provider, old.Pricing, old.CtxLen, old.IsFree, old.Params)
 	s.SupportsTools = old.SupportsTools
+	s.AcceptsImages = old.AcceptsImages
 	a.chat.setSession(s)
 	a.mode = modeChat
 	return nil
@@ -316,11 +341,16 @@ func (a *App) resolveSessionProvider(models []api.Model) tea.Cmd {
 					break
 				}
 			}
+			// The remembered provider may have dropped off since last run.
+			if pick == nil {
+				pick = m.CheapestProvider()
+			}
 		}
 		if pick != nil {
 			s.Provider = pick.Name
 			s.Pricing, s.CtxLen, s.IsFree = pick.Pricing, pick.ContextLength, pick.IsFree
 			s.SupportsTools = pick.SupportsTools
+			s.AcceptsImages = m.AcceptsImages()
 			a.chat.refreshViewport(false)
 		}
 		return nil
@@ -341,6 +371,8 @@ func (a *App) View() string {
 		return a.settings.View()
 	case modeToken:
 		return a.token.View()
+	case modePerm:
+		return a.perm.View()
 	default:
 		return a.chat.View()
 	}
@@ -363,7 +395,7 @@ func (a *App) helpView() string {
 	b.WriteString(fmt.Sprintf("%s  %s\n", a.st.Accent.Render(fmt.Sprintf("%12s", "ctrl+c ×2")), a.st.Text.Render("quit")))
 	b.WriteString(fmt.Sprintf("%s  %s\n", a.st.Accent.Render(fmt.Sprintf("%12s", "↑ (empty)")), a.st.Text.Render("recall previous messages")))
 	b.WriteString("\n" + a.st.Title.Render("slash commands") + "\n\n")
-	b.WriteString(a.st.Text.Render("/model  /resume  /settings  /tools  /clear  /copy  /export  /token  /quit  /help") + "\n\n")
+	b.WriteString(a.st.Text.Render("/model  /resume  /settings  /tools  /attach  /clear  /copy  /export  /token  /quit  /help") + "\n\n")
 	b.WriteString(a.st.Dim.Render("any key to close"))
 
 	box := a.st.InputBorder.Padding(1, 3).Render(b.String())

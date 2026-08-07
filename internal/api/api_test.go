@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -206,5 +207,46 @@ func TestListModelsFiltersNonText(t *testing.T) {
 	}
 	if len(models) != 1 || models[0].ID != "a/chat" {
 		t.Errorf("models = %+v, want just a/chat", models)
+	}
+}
+
+func TestChatMessageMarshalImages(t *testing.T) {
+	// Plain messages keep the simple string content shape.
+	plain, _ := json.Marshal(ChatMessage{Role: "user", Content: "hi"})
+	if string(plain) != `{"content":"hi","role":"user"}` {
+		t.Errorf("plain message = %s", plain)
+	}
+
+	// With images, content becomes the multimodal parts array.
+	raw, _ := json.Marshal(ChatMessage{
+		Role: "user", Content: "what is this?",
+		Images: []string{"data:image/png;base64,AAAA"},
+	})
+	var out struct {
+		Role    string `json:"role"`
+		Content []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			ImageURL struct {
+				URL string `json:"url"`
+			} `json:"image_url"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("content is not a parts array: %v\n%s", err, raw)
+	}
+	if len(out.Content) != 2 || out.Content[0].Type != "text" ||
+		out.Content[0].Text != "what is this?" ||
+		out.Content[1].Type != "image_url" ||
+		out.Content[1].ImageURL.URL != "data:image/png;base64,AAAA" {
+		t.Errorf("parts = %+v", out.Content)
+	}
+}
+
+func TestModelAcceptsImages(t *testing.T) {
+	vision := Model{Architecture: Architecture{InputModalities: []string{"text", "image"}}}
+	textOnly := Model{Architecture: Architecture{InputModalities: []string{"text"}}}
+	if !vision.AcceptsImages() || textOnly.AcceptsImages() {
+		t.Error("AcceptsImages misclassified models")
 	}
 }

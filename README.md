@@ -21,7 +21,13 @@ cheapest before you spend a cent.
   function calling) to answer with live information. Works out of the box via
   DuckDuckGo; add a [Tavily](https://tavily.com) key for reliable,
   LLM-optimized results. Toggle per session with `/tools`.
+- **Filesystem tools** — models can call `read_file`, `list_dir`, and
+  `write_file`, gated by Claude-Code-style permission prompts: allow once,
+  allow a directory for the session, or deny.
+- **Image input** — `/attach photo.png` sends an image with your next message
+  to vision models (marked `🖼 vision` in the picker).
 - Markdown-rendered replies, `ctrl+y` copy, `ctrl+e` export to markdown.
+- Remembers the last model you picked and starts there next launch.
 
 Works on macOS and Linux. Single static binary, no runtime deps.
 
@@ -75,20 +81,34 @@ microchat -m org/model # start with a specific model
 | `ctrl+n` | new session |
 | `?` | help |
 
-Slash commands: `/model` `/resume` `/settings` `/tools` `/clear` `/copy` `/export` `/token` `/quit` `/help`
+Slash commands: `/model` `/resume` `/settings` `/tools` `/attach` `/clear` `/copy` `/export` `/token` `/quit` `/help`
+
+### Images
+
+On a vision model (`🖼 vision` in the picker), stage images with
+`/attach <path>` — quoted or drag-dropped paths work, png/jpg/gif/webp up to
+10 MB. Staged files show above the input and go out with your next message
+(`esc` on an empty input unstages them). Attachments are stored in the
+session, so resumed conversations keep their images.
 
 ### Tools
 
 When the session's provider supports function calling (the `✓ tools` column in
 the picker; a `⚒` shows in the status bar when active), models can search the
-web and read pages. Tool requests, results, and their token costs all appear
-in the transcript and session totals. Configure under `[tools]`:
+web, read pages, and work with local files. Tool requests, results, and their
+token costs all appear in the transcript and session totals.
+
+Filesystem access always asks first: a prompt shows the exact path and offers
+**allow once**, **allow this directory for the session**, or **deny** (`esc`).
+Read and write grants are tracked separately and reset when the session
+changes. Configure under `[tools]`:
 
 ```toml
 [tools]
 enabled = true       # master switch (default true)
 tavily_key = ""      # use Tavily instead of DuckDuckGo for web_search
 max_rounds = 5       # tool-call rounds per user message
+filesystem = true    # expose read_file / list_dir / write_file
 ```
 
 DuckDuckGo needs no key but occasionally rate-limits; Tavily's free tier
@@ -100,7 +120,7 @@ DuckDuckGo needs no key but occasionally rate-limits; Tavily's free tier
 
 ```toml
 theme = "dark"                 # dark | light | hf | a [themes.*] name below
-default_model = "openai/gpt-oss-120b"
+default_model = "openai/gpt-oss-120b"  # used until you pick a model in-app
 default_provider = "cheapest"  # or a provider name like "groq"
 
 [params]

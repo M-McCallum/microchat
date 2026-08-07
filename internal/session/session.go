@@ -25,9 +25,17 @@ type Usage struct {
 	Estimated        bool `json:"estimated,omitempty"`
 }
 
+// Attachment is an image sent with a user message, stored as a data URI so
+// resumed sessions can replay it even if the source file moved.
+type Attachment struct {
+	Name    string `json:"name"`
+	DataURI string `json:"data_uri"`
+}
+
 type Message struct {
 	Role        string         `json:"role"` // "user" | "assistant" | "tool"
 	Content     string         `json:"content"`
+	Images      []Attachment   `json:"images,omitempty"` // user
 	Interrupted bool           `json:"interrupted,omitempty"`
 	Usage       *Usage         `json:"usage,omitempty"`
 	CostUSD     float64        `json:"cost_usd,omitempty"`
@@ -50,12 +58,13 @@ type Session struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 
-	Model    string       `json:"model"`
-	Provider string       `json:"provider"` // concrete provider, or "cheapest"
+	Model         string       `json:"model"`
+	Provider      string       `json:"provider"` // concrete provider, or "cheapest"
 	Pricing       *api.Pricing `json:"pricing,omitempty"`
 	CtxLen        int          `json:"context_length,omitempty"`
 	IsFree        bool         `json:"is_free,omitempty"`
 	SupportsTools bool         `json:"supports_tools,omitempty"`
+	AcceptsImages bool         `json:"accepts_images,omitempty"` // vision model
 	ToolsDisabled bool         `json:"tools_disabled,omitempty"` // per-session /tools toggle
 
 	Params   GenParams `json:"params"`
@@ -93,11 +102,11 @@ func (s *Session) ModelRef() string {
 	return s.Model + ":" + s.Provider
 }
 
-func (s *Session) AddUserMessage(content string) {
+func (s *Session) AddUserMessage(content string, images ...Attachment) {
 	if s.Title == "" {
 		s.Title = makeTitle(content)
 	}
-	s.Messages = append(s.Messages, Message{Role: "user", Content: content, Time: time.Now()})
+	s.Messages = append(s.Messages, Message{Role: "user", Content: content, Images: images, Time: time.Now()})
 	s.UpdatedAt = time.Now()
 }
 
@@ -179,8 +188,12 @@ func (s *Session) ChatMessages() []api.ChatMessage {
 		out = append(out, api.ChatMessage{Role: "system", Content: s.Params.SystemPrompt})
 	}
 	for _, m := range s.Messages {
+		var imgs []string
+		for _, a := range m.Images {
+			imgs = append(imgs, a.DataURI)
+		}
 		out = append(out, api.ChatMessage{
-			Role: m.Role, Content: m.Content,
+			Role: m.Role, Content: m.Content, Images: imgs,
 			ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID,
 		})
 	}

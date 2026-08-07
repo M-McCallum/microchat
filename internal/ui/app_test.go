@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -72,13 +73,24 @@ func typeKeys(s string) []tea.Msg {
 
 func newTestApp(t *testing.T, srvURL string) *App {
 	t.Helper()
+	// Keep saveStateCmd and friends away from the real ~/.local/share.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	client := api.NewClient("test-token").WithBaseURL(srvURL)
 	store := session.NewStore(t.TempDir())
 	cfg := config.Default()
 	sess := session.New("test/model", "prov",
 		&api.Pricing{Input: 1, Output: 2}, 128000, false,
 		session.GenParams{Temperature: 0.7, MaxTokens: 100})
-	return NewApp(cfg, client, store, t.TempDir(), sess, false, false)
+	app := NewApp(cfg, client, store, t.TempDir(), sess, false, false)
+	staticCursors(app)
+	return app
+}
+
+// staticCursors disables cursor blinking so the synchronous drive loop isn't
+// stalled ~500ms per keystroke by blocking BlinkCmd commands.
+func staticCursors(app *App) {
+	app.chat.ta.Cursor.SetMode(cursor.CursorStatic)
+	app.token.input.Cursor.SetMode(cursor.CursorStatic)
 }
 
 func TestChatEndToEnd(t *testing.T) {
@@ -309,6 +321,7 @@ func TestTokenSetupFlow(t *testing.T) {
 	store := session.NewStore(t.TempDir())
 	sess := session.New("test/model", "cheapest", nil, 0, false, session.GenParams{})
 	app := NewApp(config.Default(), client, store, t.TempDir(), sess, false, true)
+	staticCursors(app)
 	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	if app.mode != modeToken {
@@ -523,5 +536,196 @@ func TestUndoAndHistoryRecall(t *testing.T) {
 	drive(t, app, tea.KeyMsg{Type: tea.KeyDown})
 	if got := app.chat.ta.Value(); got != "" {
 		t.Errorf("down past newest should clear, got %q", got)
+	}
+}
+
+func TestModelPickSavesState(t *testing.T) {
+	app := newTestApp(t, "http://unused")
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	models := []api.Model{{
+		ID:           "org/vision-model",
+		Architecture: api.Architecture{InputModalities: []string{"text", "image"}, OutputModalities: []string{"text"}},
+		Providers:    []api.Provider{{Name: "cheap", Status: "live", Pricing: &api.Pricing{Input: 0.1, Output: 0.2}}},
+	}}
+	drive(t, app, modelsLoadedMsg{models: models})
+	drive(t, app, tea.KeyMsg{Type: tea.KeyCtrlP})
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+
+	st := config.LoadState()
+	if st.LastModel != "org/vision-model" || st.LastProvider != "cheap" {
+		t.Errorf("state = %+v, want org/vision-model:cheap", st)
+	}
+	// The pick also flags the session as vision-capable.
+	if !app.chat.sess.AcceptsImages {
+		t.Error("AcceptsImages not set from picked model")
+	}
+}
+
+func TestImageAttachFlow(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"A nice photo."}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	img := filepath.Join(t.TempDir(), "cat photo.png")
+	if err := os.WriteFile(img, []byte("\x89PNG fake image bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestApp(t, srv.URL)
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	// Attaching on a text-only model is refused.
+	drive(t, app, typeKeys("/attach "+img)...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(app.chat.attachments) != 0 {
+		t.Fatal("attachment staged on a non-vision model")
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc}) // clear the leftover input
+
+	// On a vision model it stages, renders as a chip, and sends as image_url.
+	app.chat.sess.AcceptsImages = true
+	drive(t, app, typeKeys("/attach "+img)...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(app.chat.attachments) != 1 || app.chat.attachments[0].Name != "cat photo.png" {
+		t.Fatalf("attachments = %+v (notice=%q)", app.chat.attachments, app.chat.notice)
+	}
+	view := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(app.View(), "")
+	if !strings.Contains(view, "📎 cat photo.png") {
+		t.Errorf("staged attachment not shown:\n%s", view)
+	}
+
+	drive(t, app, typeKeys("what is this?")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(gotBody, `"image_url"`) ||
+		!strings.Contains(gotBody, "data:image/png;base64,") ||
+		!strings.Contains(gotBody, `"text":"what is this?"`) {
+		t.Errorf("request body missing multimodal parts:\n%s", gotBody)
+	}
+	if len(app.chat.attachments) != 0 {
+		t.Error("attachments not cleared after send")
+	}
+	s := app.chat.sess
+	if len(s.Messages) != 2 || len(s.Messages[0].Images) != 1 {
+		t.Fatalf("messages = %+v", s.Messages)
+	}
+	// Attachment survives the session round-trip for resume.
+	loaded, err := app.store.Load(s.ID)
+	if err != nil || len(loaded.Messages[0].Images) != 1 ||
+		!strings.HasPrefix(loaded.Messages[0].Images[0].DataURI, "data:image/png;base64,") {
+		t.Errorf("attachment not persisted: %v %+v", err, loaded.Messages[0].Images)
+	}
+
+	// esc with empty input clears staged attachments.
+	drive(t, app, typeKeys("/attach "+img)...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(app.chat.attachments) != 1 {
+		t.Fatal("second attach failed")
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+	if len(app.chat.attachments) != 0 {
+		t.Error("esc did not clear attachments")
+	}
+}
+
+// fsToolServer scripts a conversation where the model reads files: odd
+// requests ask for a read_file call, even requests return an answer echoing
+// whether the tool succeeded.
+func fsPermApp(t *testing.T, paths []string, onBody func(n int, body string)) *App {
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		n++
+		if onBody != nil {
+			onBody(n, string(body))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n%2 == 1 { // request a read of the next path
+			path := paths[(n-1)/2]
+			args := fmt.Sprintf(`{\"path\":\"%s\"}`, path)
+			fmt.Fprintf(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c%d","function":{"name":"read_file","arguments":"%s"}}]}}]}`+"\n\n", n, args)
+		} else {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"done"}}]}`+"\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	app := newTestApp(t, srv.URL)
+	app.chat.sess.SupportsTools = true
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	return app
+}
+
+func TestFSPermissionAllowFlow(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "a.txt")
+	fileB := filepath.Join(dir, "b.txt")
+	os.WriteFile(fileA, []byte("SECRET-A"), 0o644)
+	os.WriteFile(fileB, []byte("SECRET-B"), 0o644)
+
+	var bodies []string
+	app := fsPermApp(t, []string{fileA, fileB}, func(n int, body string) {
+		bodies = append(bodies, body)
+	})
+
+	// First read: the permission overlay must open before anything executes.
+	drive(t, app, typeKeys("read a")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modePerm {
+		t.Fatalf("mode = %v, want perm overlay", app.mode)
+	}
+	view := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(app.View(), "")
+	if !strings.Contains(view, "permission request") || !strings.Contains(view, "a.txt") {
+		t.Errorf("overlay missing request details:\n%s", view)
+	}
+
+	// "a" = allow the whole directory for this session → executes, finishes.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if app.mode != modeChat || app.chat.streaming {
+		t.Fatalf("after allow: mode=%v streaming=%v", app.mode, app.chat.streaming)
+	}
+	if !strings.Contains(bodies[1], "SECRET-A") {
+		t.Errorf("tool result not sent to model:\n%s", bodies[1])
+	}
+
+	// Second read in the same directory: covered by the grant, no prompt.
+	drive(t, app, typeKeys("read b")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeChat {
+		t.Fatalf("dir grant did not cover second file; mode=%v", app.mode)
+	}
+	if len(bodies) != 4 || !strings.Contains(bodies[3], "SECRET-B") {
+		t.Errorf("second read did not execute: %d bodies", len(bodies))
+	}
+}
+
+func TestFSPermissionDeny(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "private.txt")
+	os.WriteFile(file, []byte("TOP-SECRET"), 0o644)
+
+	var bodies []string
+	app := fsPermApp(t, []string{file}, func(n int, body string) {
+		bodies = append(bodies, body)
+	})
+
+	drive(t, app, typeKeys("read it")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modePerm {
+		t.Fatalf("mode = %v, want perm overlay", app.mode)
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc}) // esc = deny
+	if app.mode != modeChat || app.chat.streaming {
+		t.Fatalf("after deny: mode=%v streaming=%v", app.mode, app.chat.streaming)
+	}
+	if strings.Contains(bodies[1], "TOP-SECRET") {
+		t.Error("denied file content was sent to the model")
+	}
+	if !strings.Contains(bodies[1], "denied permission") {
+		t.Errorf("model was not told about the denial:\n%s", bodies[1])
 	}
 }

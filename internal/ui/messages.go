@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/mitchcrum/microchat/internal/api"
+	"github.com/mitchcrum/microchat/internal/config"
 	"github.com/mitchcrum/microchat/internal/session"
 	"github.com/mitchcrum/microchat/internal/tools"
 )
@@ -44,6 +45,17 @@ type toolResultsMsg struct {
 	results []toolResult
 }
 
+// permPromptMsg asks the app to open the permission overlay for tool calls
+// that need filesystem grants; permDecidedMsg carries the outcome back.
+type permPromptMsg struct {
+	gen      int
+	requests []permRequest
+}
+type permDecidedMsg struct {
+	gen    int
+	denied map[int]bool // indexes into the pending tool calls
+}
+
 type clipboardResultMsg struct{ err error }
 type exportedMsg struct {
 	path string
@@ -79,6 +91,7 @@ type modelPickedMsg struct {
 	ctxLen        int
 	isFree        bool
 	supportsTools bool
+	acceptsImages bool
 }
 
 type sessionPickedMsg struct{ sess *session.Session }
@@ -135,21 +148,36 @@ func pumpCmd(ch <-chan api.StreamEvent, gen int) tea.Cmd {
 	}
 }
 
-// execToolsCmd runs the model's requested tool calls locally. Failures are
-// fed back to the model as tool output so it can recover or explain.
-func execToolsCmd(reg *tools.Registry, calls []api.ToolCall, gen int) tea.Cmd {
+// execToolsCmd runs the model's requested tool calls locally. Calls whose
+// index is in denied are not executed; the model sees a denial instead.
+// Failures are fed back to the model as tool output so it can recover.
+func execToolsCmd(reg *tools.Registry, calls []api.ToolCall, denied map[int]bool, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		results := make([]toolResult, 0, len(calls))
-		for _, c := range calls {
-			out, err := reg.Execute(ctx, c.Function.Name, []byte(c.Function.Arguments))
-			if err != nil {
-				out = "error: " + err.Error()
+		for i, c := range calls {
+			var out string
+			if denied[i] {
+				out = "error: the user denied permission for this operation"
+			} else {
+				var err error
+				out, err = reg.Execute(ctx, c.Function.Name, []byte(c.Function.Arguments))
+				if err != nil {
+					out = "error: " + err.Error()
+				}
 			}
 			results = append(results, toolResult{callID: c.ID, name: c.Function.Name, content: out})
 		}
 		return toolResultsMsg{gen: gen, results: results}
+	}
+}
+
+// saveStateCmd persists the last-picked model so the next launch starts on it.
+func saveStateCmd(model, provider string) tea.Cmd {
+	return func() tea.Msg {
+		_ = config.SaveState(config.State{LastModel: model, LastProvider: provider})
+		return nil
 	}
 }
 

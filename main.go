@@ -54,12 +54,17 @@ func main() {
 		MaxTokens:    cfg.Params.MaxTokens,
 		SystemPrompt: cfg.Params.SystemPrompt,
 	}
-	model := cfg.DefaultModel
+	// Start on the model the user last picked in-app; -m and, failing both,
+	// the config default win in that order.
+	model, provider := cfg.DefaultModel, cfg.DefaultProvider
+	if st := config.LoadState(); st.LastModel != "" {
+		model, provider = st.LastModel, st.LastProvider
+	}
 	if modelFlag != "" {
-		model = modelFlag
+		model, provider = modelFlag, cfg.DefaultProvider
 	}
 	newSession := func() *session.Session {
-		return session.New(model, cfg.DefaultProvider, nil, 0, false, defaultParams)
+		return session.New(model, provider, nil, 0, false, defaultParams)
 	}
 
 	var sess *session.Session

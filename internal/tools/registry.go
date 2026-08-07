@@ -20,6 +20,9 @@ type Tool interface {
 type Options struct {
 	// TavilyKey switches web_search from DuckDuckGo to Tavily when set.
 	TavilyKey string
+	// Filesystem adds read_file, list_dir, and write_file (each call is
+	// gated by a user permission prompt).
+	Filesystem bool
 }
 
 type Registry struct {
@@ -37,16 +40,21 @@ func NewRegistry(ts ...Tool) *Registry {
 }
 
 // Default builds the standard toolset: web_search (Tavily if a key is
-// configured, DuckDuckGo otherwise) and fetch_url.
+// configured, DuckDuckGo otherwise), fetch_url, and — when enabled — the
+// permission-gated filesystem tools.
 func Default(opts Options) *Registry {
 	var backend searchBackend = duckduckgo{}
 	if opts.TavilyKey != "" {
 		backend = tavily{key: opts.TavilyKey}
 	}
-	return NewRegistry(
+	ts := []Tool{
 		&searchTool{backend: backend},
 		&fetchTool{},
-	)
+	}
+	if opts.Filesystem {
+		ts = append(ts, &readFileTool{}, &listDirTool{}, &writeFileTool{})
+	}
+	return NewRegistry(ts...)
 }
 
 func (r *Registry) Specs() []api.ToolSpec {
@@ -55,6 +63,12 @@ func (r *Registry) Specs() []api.ToolSpec {
 		specs = append(specs, t.Spec())
 	}
 	return specs
+}
+
+// Lookup returns a registered tool by name.
+func (r *Registry) Lookup(name string) (Tool, bool) {
+	t, ok := r.byName[name]
+	return t, ok
 }
 
 // Execute runs a named tool. Errors are returned as values so callers can

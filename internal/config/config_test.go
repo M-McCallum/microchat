@@ -95,3 +95,17 @@ func TestResolveTokenOrder(t *testing.T) {
 		t.Errorf("HF_TOKEN precedence: got %q", got)
 	}
 }
+
+func TestStateRoundTrip(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if st := LoadState(); st.LastModel != "" {
+		t.Fatalf("fresh state not empty: %+v", st)
+	}
+	if err := SaveState(State{LastModel: "org/m", LastProvider: "prov"}); err != nil {
+		t.Fatal(err)
+	}
+	st := LoadState()
+	if st.LastModel != "org/m" || st.LastProvider != "prov" {
+		t.Errorf("state = %+v", st)
+	}
+}

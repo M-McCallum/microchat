@@ -16,9 +16,10 @@ type Params struct {
 }
 
 type Tools struct {
-	Enabled   bool   `toml:"enabled"`
-	TavilyKey string `toml:"tavily_key"` // switches web_search from DuckDuckGo to Tavily
-	MaxRounds int    `toml:"max_rounds"` // tool-call rounds per user message
+	Enabled    bool   `toml:"enabled"`
+	TavilyKey  string `toml:"tavily_key"` // switches web_search from DuckDuckGo to Tavily
+	MaxRounds  int    `toml:"max_rounds"` // tool-call rounds per user message
+	Filesystem bool   `toml:"filesystem"` // expose read_file/list_dir/write_file (permission-prompted)
 }
 
 type Config struct {
@@ -48,8 +49,9 @@ func Default() *Config {
 			MaxTokens:   4096,
 		},
 		Tools: Tools{
-			Enabled:   true,
-			MaxRounds: 5,
+			Enabled:    true,
+			MaxRounds:  5,
+			Filesystem: true,
 		},
 	}
 }

@@ -33,9 +33,9 @@ func (i providerItem) FilterValue() string { return i.p.Name }
 
 type modelDelegate struct{ st *theme.Styles }
 
-func (d modelDelegate) Height() int                             { return 2 }
-func (d modelDelegate) Spacing() int                            { return 1 }
-func (d modelDelegate) Update(tea.Msg, *list.Model) tea.Cmd     { return nil }
+func (d modelDelegate) Height() int                         { return 2 }
+func (d modelDelegate) Spacing() int                        { return 1 }
+func (d modelDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
 func (d modelDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
 	it, ok := item.(modelItem)
 	if !ok {
@@ -74,6 +74,9 @@ func describeModel(it modelItem) string {
 		if c.ContextLength > 0 {
 			parts = append(parts, formatCtx(c.ContextLength))
 		}
+	}
+	if it.m.AcceptsImages() {
+		parts = append(parts, "🖼 vision")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -226,6 +229,7 @@ func pickMsg(mod api.Model, p api.Provider) tea.Cmd {
 			ctxLen:        p.ContextLength,
 			isFree:        p.IsFree,
 			supportsTools: p.SupportsTools,
+			acceptsImages: mod.AcceptsImages(),
 		}
 	}
 }

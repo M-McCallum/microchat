@@ -33,7 +33,8 @@ var slashCmds = []slashCmd{
 	{"/model", "choose model & provider"},
 	{"/resume", "resume a saved session"},
 	{"/settings", "temperature, max tokens, system prompt"},
-	{"/tools", "toggle web tools for this session"},
+	{"/tools", "toggle tools for this session"},
+	{"/attach", "attach an image to your next message"},
 	{"/clear", "start a new session"},
 	{"/copy", "copy last response to clipboard"},
 	{"/export", "export conversation to markdown"},
@@ -59,6 +60,14 @@ type chatModel struct {
 	maxToolRounds int
 	toolRounds    int    // rounds used for the current user message
 	runningTool   string // shown in the status bar while tools execute
+
+	// filesystem-permission state: session-scoped grants, plus tool calls
+	// parked while the permission overlay asks the user.
+	perms        *tools.PermStore
+	pendingCalls []api.ToolCall
+
+	// images staged by /attach, sent with the next user message
+	attachments []session.Attachment
 
 	// streaming state; gen invalidates events from interrupted requests.
 	// pending is []byte, NOT strings.Builder: chatModel is copied by value
@@ -108,6 +117,7 @@ func newChatModel(km config.Keymap, st *theme.Styles, client *api.Client,
 		client: client, store: store, sess: sess,
 		md:    newMDCache(st.Theme.GlamourStyle),
 		tools: reg, toolsEnabled: toolsCfg.Enabled, maxToolRounds: toolsCfg.MaxRounds,
+		perms: tools.NewPermStore(),
 	}
 }
 
@@ -140,6 +150,9 @@ func (m *chatModel) setSession(s *session.Session) {
 	m.undo = nil
 	m.recalling = false
 	m.notice = ""
+	m.perms = tools.NewPermStore()
+	m.attachments = nil
+	m.layout()
 	m.refreshViewport(true)
 }
 
@@ -164,7 +177,11 @@ func (m *chatModel) layout() {
 		return
 	}
 	inputH := m.ta.Height() + 2 // rounded border
-	vpH := m.height - 1 - inputH - len(m.slashMatches)
+	extra := len(m.slashMatches)
+	if len(m.attachments) > 0 {
+		extra++ // staged-attachments line
+	}
+	vpH := m.height - 1 - inputH - extra
 	if vpH < 1 {
 		vpH = 1
 	}
@@ -245,6 +262,15 @@ func (m chatModel) Update(msg tea.Msg) (chatModel, tea.Cmd) {
 		}
 		return m.continueWithToolResults(msg)
 
+	case permDecidedMsg:
+		if msg.gen != m.gen || len(m.pendingCalls) == 0 {
+			return m, nil
+		}
+		calls := m.pendingCalls
+		m.pendingCalls = nil
+		m.runningTool = describeToolCalls(calls)
+		return m, execToolsCmd(m.tools, calls, msg.denied, m.gen)
+
 	case clipboardResultMsg:
 		if msg.err != nil {
 			m.setNotice("copy failed: "+msg.err.Error(), true)
@@ -305,6 +331,10 @@ func (m chatModel) handleKey(msg tea.KeyMsg) (chatModel, tea.Cmd) {
 			m.pushUndo()
 			m.ta.Reset()
 			m.recalling = false
+		case len(m.attachments) > 0:
+			m.attachments = nil
+			m.layout()
+			m.setNotice("attachments cleared", false)
 		}
 		return m, nil
 
@@ -427,7 +457,9 @@ func (m *chatModel) send() tea.Cmd {
 	m.pushUndo()
 	m.ta.Reset()
 	m.recalling = false
-	m.sess.AddUserMessage(v)
+	m.sess.AddUserMessage(v, m.attachments...)
+	m.attachments = nil
+	m.layout()
 
 	m.gen++
 	m.toolRounds = 0
@@ -481,6 +513,26 @@ func (m *chatModel) slashCommand(v string) tea.Cmd {
 			}
 		}
 		return nil
+	case "/attach":
+		arg := strings.TrimSpace(strings.TrimPrefix(v, cmd))
+		if arg == "" {
+			m.setNotice("usage: /attach <image path>", true)
+			return nil
+		}
+		if !m.sess.AcceptsImages {
+			m.setNotice(shortModel(m.sess.Model)+" does not take image input — pick a vision model (ctrl+p)", true)
+			return nil
+		}
+		a, err := loadAttachment(arg)
+		if err != nil {
+			m.setNotice("attach failed: "+err.Error(), true)
+			return nil
+		}
+		clear()
+		m.attachments = append(m.attachments, a)
+		m.layout()
+		m.setNotice(fmt.Sprintf("attached %s — sends with your next message", a.Name), false)
+		return nil
 	case "/quit", "/exit":
 		return tea.Quit
 	case "/copy":
@@ -515,6 +567,7 @@ func (m *chatModel) interrupt(keepPartial bool) {
 	m.gen++
 	m.streaming = false
 	m.runningTool = ""
+	m.pendingCalls = nil
 	if keepPartial && len(m.pending) > 0 {
 		m.sess.AddAssistantMessage(string(m.pending), nil, true)
 	}
@@ -524,6 +577,8 @@ func (m *chatModel) interrupt(keepPartial bool) {
 
 func (m chatModel) finishStream(msg streamDoneMsg) (chatModel, tea.Cmd) {
 	// The model wants tools: record the request, execute locally, continue.
+	// Calls that touch the filesystem without an existing grant park here
+	// while the permission overlay asks the user.
 	if msg.err == nil && len(msg.toolCalls) > 0 && m.toolRounds < m.maxToolRounds {
 		m.toolRounds++
 		content := string(m.pending)
@@ -531,8 +586,16 @@ func (m chatModel) finishStream(msg streamDoneMsg) (chatModel, tea.Cmd) {
 		m.sess.AddAssistantToolCalls(content, msg.toolCalls, msg.usage)
 		m.runningTool = describeToolCalls(msg.toolCalls)
 		m.refreshViewport(false)
+		if reqs := m.permissionRequests(msg.toolCalls); len(reqs) > 0 {
+			m.pendingCalls = msg.toolCalls
+			gen := m.gen
+			return m, tea.Batch(
+				func() tea.Msg { return permPromptMsg{gen: gen, requests: reqs} },
+				saveCmd(m.store, m.sess),
+			)
+		}
 		return m, tea.Batch(
-			execToolsCmd(m.tools, msg.toolCalls, m.gen),
+			execToolsCmd(m.tools, msg.toolCalls, nil, m.gen),
 			saveCmd(m.store, m.sess),
 		)
 	}
@@ -584,6 +647,44 @@ func (m chatModel) continueWithToolResults(msg toolResultsMsg) (chatModel, tea.C
 	)
 }
 
+// permissionRequests collects the filesystem grants the given tool calls
+// still need, grouped by (access, path) so each is asked about once.
+func (m *chatModel) permissionRequests(calls []api.ToolCall) []permRequest {
+	var reqs []permRequest
+	for i, c := range calls {
+		t, ok := m.tools.Lookup(c.Function.Name)
+		if !ok {
+			continue
+		}
+		pt, ok := t.(tools.PermissionedTool)
+		if !ok {
+			continue
+		}
+		access, path, err := pt.Permission([]byte(c.Function.Arguments))
+		if err != nil {
+			continue // Execute will surface the bad arguments to the model
+		}
+		if m.perms.Allowed(access, path) {
+			continue
+		}
+		merged := false
+		for j := range reqs {
+			if reqs[j].access == access && reqs[j].path == path {
+				reqs[j].calls = append(reqs[j].calls, i)
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			reqs = append(reqs, permRequest{
+				access: access, path: path,
+				grantDir: tools.GrantDir(path), calls: []int{i},
+			})
+		}
+	}
+	return reqs
+}
+
 // describeToolCalls renders a short status like `web_search("go 1.25")`.
 func describeToolCalls(calls []api.ToolCall) string {
 	if len(calls) == 0 {
@@ -599,7 +700,7 @@ func describeToolCalls(calls []api.ToolCall) string {
 func toolArgSummary(args string) string {
 	var parsed map[string]any
 	if json.Unmarshal([]byte(args), &parsed) == nil {
-		for _, key := range []string{"query", "url"} {
+		for _, key := range []string{"query", "url", "path"} {
 			if v, ok := parsed[key].(string); ok {
 				return "“" + truncateStr(v, 48) + "”"
 			}
@@ -662,6 +763,9 @@ func (m *chatModel) renderTranscript() string {
 			}
 			b.WriteString(m.st.UserLabel.Render("● You") + "\n")
 			b.WriteString(wrap.Inherit(m.st.Text).Render(msg.Content) + "\n")
+			for _, a := range msg.Images {
+				b.WriteString(m.st.Dim.Render("  📎 "+a.Name) + "\n")
+			}
 
 		case "tool":
 			// One dim line per result; full content went to the model only.
@@ -708,7 +812,23 @@ func (m chatModel) View() string {
 	if menu := m.renderSlashMenu(); menu != "" {
 		view += menu + "\n"
 	}
+	if chips := m.renderAttachments(); chips != "" {
+		view += chips + "\n"
+	}
 	return view + input
+}
+
+// renderAttachments draws the staged-image line above the input.
+func (m chatModel) renderAttachments() string {
+	if len(m.attachments) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(m.attachments))
+	for _, a := range m.attachments {
+		parts = append(parts, fmt.Sprintf("📎 %s (%s)", a.Name, formatBytes(attachmentSize(a))))
+	}
+	return m.st.Accent.Render(" "+strings.Join(parts, "  ")) +
+		m.st.Dim.Render("  · sends with next message · esc to remove")
 }
 
 // renderSlashMenu draws the predictive command menu above the input:

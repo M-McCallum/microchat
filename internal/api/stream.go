@@ -14,8 +14,37 @@ import (
 type ChatMessage struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
+	Images     []string   `json:"-"`                      // data URIs; see MarshalJSON
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // assistant messages
 	ToolCallID string     `json:"tool_call_id,omitempty"` // role "tool" messages
+}
+
+// MarshalJSON emits content as a plain string, or — when images are attached —
+// as the OpenAI multimodal parts array: [{type:text},{type:image_url},…].
+func (m ChatMessage) MarshalJSON() ([]byte, error) {
+	out := map[string]any{"role": m.Role}
+	if len(m.Images) > 0 {
+		parts := make([]map[string]any, 0, len(m.Images)+1)
+		if m.Content != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		for _, img := range m.Images {
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]string{"url": img},
+			})
+		}
+		out["content"] = parts
+	} else {
+		out["content"] = m.Content
+	}
+	if len(m.ToolCalls) > 0 {
+		out["tool_calls"] = m.ToolCalls
+	}
+	if m.ToolCallID != "" {
+		out["tool_call_id"] = m.ToolCallID
+	}
+	return json.Marshal(out)
 }
 
 // ToolSpec declares a callable function to the model (OpenAI tools format).

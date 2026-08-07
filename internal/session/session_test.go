@@ -33,8 +33,8 @@ func TestCostExact(t *testing.T) {
 
 func TestCostEstimatedFallback(t *testing.T) {
 	s := newTestSession()
-	s.AddUserMessage("aaaa")                            // 4 chars
-	s.AddAssistantMessage("bbbbbbbb", nil, false)       // 8 chars → 2 tokens
+	s.AddUserMessage("aaaa")                      // 4 chars
+	s.AddAssistantMessage("bbbbbbbb", nil, false) // 8 chars → 2 tokens
 	m := s.Messages[1]
 	if !m.Usage.Estimated || !s.Totals.Estimated {
 		t.Error("expected estimated usage")

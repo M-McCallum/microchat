@@ -83,6 +83,16 @@ func (m Model) CheapestProvider() *Provider {
 	return &ps[0]
 }
 
+// AcceptsImages reports whether the model takes image input (vision models).
+func (m Model) AcceptsImages() bool {
+	for _, mod := range m.Architecture.InputModalities {
+		if mod == "image" {
+			return true
+		}
+	}
+	return false
+}
+
 func (m Model) TextOutput() bool {
 	for _, mod := range m.Architecture.OutputModalities {
 		if mod == "text" {
