@@ -12,6 +12,7 @@ type Keymap struct {
 	Newline      key.Binding
 	Interrupt    key.Binding // esc: interrupt stream / clear input / back
 	Quit         key.Binding // ctrl+d (input must be empty)
+	ForceQuit    key.Binding // ctrl+q: quit immediately from anywhere
 	Undo         key.Binding // ctrl+z: undo in input
 	Picker       key.Binding
 	Resume       key.Binding
@@ -27,7 +28,8 @@ func DefaultKeymap() Keymap {
 		Send:         key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "send")),
 		Newline:      key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"), key.WithHelp("alt+enter", "newline")),
 		Interrupt:    key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "interrupt / clear / back")),
-		Quit:         key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "quit")),
+		Quit:         key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "quit (empty input)")),
+		ForceQuit:    key.NewBinding(key.WithKeys("ctrl+q"), key.WithHelp("ctrl+q", "quit now")),
 		Undo:         key.NewBinding(key.WithKeys("ctrl+z"), key.WithHelp("ctrl+z", "undo input")),
 		Picker:       key.NewBinding(key.WithKeys("ctrl+p"), key.WithHelp("ctrl+p", "models")),
 		Resume:       key.NewBinding(key.WithKeys("ctrl+r"), key.WithHelp("ctrl+r", "sessions")),
@@ -48,6 +50,7 @@ func KeymapFromConfig(overrides map[string]string) Keymap {
 		"newline":       &km.Newline,
 		"interrupt":     &km.Interrupt,
 		"quit":          &km.Quit,
+		"force_quit":    &km.ForceQuit,
 		"undo":          &km.Undo,
 		"picker":        &km.Picker,
 		"resume":        &km.Resume,

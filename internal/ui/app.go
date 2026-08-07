@@ -23,6 +23,7 @@ const (
 	modePicker
 	modeSessions
 	modeSettings
+	modeToken
 )
 
 type App struct {
@@ -31,6 +32,7 @@ type App struct {
 	picker   pickerModel
 	sessions sessionsModel
 	settings settingsModel
+	token    tokenModel
 	showHelp bool
 
 	cfg      *config.Config
@@ -44,9 +46,10 @@ type App struct {
 	ctrlCArmed    bool
 }
 
-// NewApp wires the whole UI. openSessions starts on the resume picker (-r).
+// NewApp wires the whole UI. openSessions starts on the resume picker (-r);
+// needsToken starts on the token setup screen instead of chat.
 func NewApp(cfg *config.Config, client *api.Client, store *session.Store,
-	cacheDir string, sess *session.Session, openSessions bool) *App {
+	cacheDir string, sess *session.Session, openSessions, needsToken bool) *App {
 
 	st := theme.Resolve(cfg.Theme, cfg.Themes).Styles()
 	km := config.KeymapFromConfig(cfg.Keys)
@@ -58,8 +61,13 @@ func NewApp(cfg *config.Config, client *api.Client, store *session.Store,
 		picker:   newPickerModel(st),
 		sessions: newSessionsModel(st),
 		settings: newSettingsModel(st),
+		token:    newTokenModel(st),
 	}
-	if openSessions {
+	switch {
+	case needsToken:
+		a.mode = modeToken
+		a.token.open(true)
+	case openSessions:
 		a.mode = modeSessions
 		if all, err := store.List(); err == nil {
 			a.sessions.setSessions(all)
@@ -85,6 +93,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.picker.setSize(msg.Width, msg.Height-1)
 		a.sessions.setSize(msg.Width, msg.Height-1)
 		a.settings.setSize(msg.Width, msg.Height)
+		a.token.setSize(msg.Width, msg.Height)
 		return a, nil
 
 	case tea.KeyMsg:
@@ -118,9 +127,23 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.chat, cmd = a.chat.Update(msg)
 		return a, cmd
 
+	case tokenValidatedMsg:
+		var cmd tea.Cmd
+		a.token, cmd = a.token.Update(msg)
+		return a, cmd
+	case tokenAcceptedMsg:
+		a.client.SetToken(msg.token)
+		a.mode = modeChat
+		a.chat.setNotice("connected as "+msg.user, false)
+		return a, nil
+
 	// Overlay control emitted by submodels or slash commands.
 	case openPickerMsg:
 		a.mode = modePicker
+		return a, nil
+	case openTokenMsg:
+		a.mode = modeToken
+		a.token.open(false)
 		return a, nil
 	case openSessionsMsg:
 		return a, a.openSessions()
@@ -176,6 +199,10 @@ func (a *App) handleGlobalKey(msg tea.KeyMsg) (bool, tea.Model, tea.Cmd) {
 		return true, a, nil
 	}
 
+	if key.Matches(msg, a.km.ForceQuit) {
+		return true, a, tea.Quit
+	}
+
 	if msg.String() == "ctrl+c" {
 		if a.ctrlCArmed {
 			return true, a, tea.Quit
@@ -191,6 +218,13 @@ func (a *App) handleGlobalKey(msg tea.KeyMsg) (bool, tea.Model, tea.Cmd) {
 		a.ctrlCArmed = true
 		a.chat.setNotice("press ctrl+c again to quit", false)
 		return true, a, tea.Tick(1500*time.Millisecond, func(time.Time) tea.Msg { return ctrlCTimeoutMsg{} })
+	}
+
+	// On the token screen, only quit keys are global — everything else
+	// (incl. "?" and ctrl+p, which could be part of a pasted token) goes to
+	// the token input.
+	if a.mode == modeToken {
+		return false, a, nil
 	}
 
 	inChatTyping := a.mode == modeChat && a.chat.ta.Value() != ""
@@ -232,6 +266,8 @@ func (a *App) routeToActive(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.sessions, cmd = a.sessions.Update(msg)
 	case modeSettings:
 		a.settings, cmd = a.settings.Update(msg)
+	case modeToken:
+		a.token, cmd = a.token.Update(msg)
 	}
 	return a, cmd
 }
@@ -298,6 +334,8 @@ func (a *App) View() string {
 		return a.sessions.View()
 	case modeSettings:
 		return a.settings.View()
+	case modeToken:
+		return a.token.View()
 	default:
 		return a.chat.View()
 	}
@@ -307,7 +345,7 @@ func (a *App) helpView() string {
 	rows := []key.Binding{
 		a.km.Send, a.km.Newline, a.km.Interrupt, a.km.Undo,
 		a.km.Picker, a.km.Resume, a.km.Settings, a.km.NewSession,
-		a.km.CopyResponse, a.km.Export, a.km.Quit, a.km.Help,
+		a.km.CopyResponse, a.km.Export, a.km.ForceQuit, a.km.Quit, a.km.Help,
 	}
 	var b strings.Builder
 	b.WriteString(a.st.Title.Render("microchat — keys") + "\n\n")
@@ -320,7 +358,7 @@ func (a *App) helpView() string {
 	b.WriteString(fmt.Sprintf("%s  %s\n", a.st.Accent.Render(fmt.Sprintf("%12s", "ctrl+c ×2")), a.st.Text.Render("quit")))
 	b.WriteString(fmt.Sprintf("%s  %s\n", a.st.Accent.Render(fmt.Sprintf("%12s", "↑ (empty)")), a.st.Text.Render("recall previous messages")))
 	b.WriteString("\n" + a.st.Title.Render("slash commands") + "\n\n")
-	b.WriteString(a.st.Text.Render("/model  /resume  /settings  /clear  /copy  /export  /help") + "\n\n")
+	b.WriteString(a.st.Text.Render("/model  /resume  /settings  /clear  /copy  /export  /token  /quit  /help") + "\n\n")
 	b.WriteString(a.st.Dim.Render("any key to close"))
 
 	box := a.st.InputBorder.Padding(1, 3).Render(b.String())

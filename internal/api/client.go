@@ -33,3 +33,8 @@ func (c *Client) WithBaseURL(u string) *Client {
 	c.baseURL = u
 	return c
 }
+
+// SetToken swaps the bearer token, e.g. after in-app token entry.
+func (c *Client) SetToken(token string) {
+	c.token = token
+}

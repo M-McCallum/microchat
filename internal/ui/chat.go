@@ -352,6 +352,11 @@ func (m *chatModel) slashCommand(v string) tea.Cmd {
 	case "/clear", "/new":
 		clear()
 		return func() tea.Msg { return newSessionMsg{} }
+	case "/token":
+		clear()
+		return func() tea.Msg { return openTokenMsg{} }
+	case "/quit", "/exit":
+		return tea.Quit
 	case "/copy":
 		clear()
 		if last := m.sess.LastAssistant(); last != "" {

@@ -43,22 +43,9 @@ func main() {
 		fatalf("could not read config (%s): %v", config.Dir(), err)
 	}
 
+	// A missing token is handled in-app: the UI opens on a token setup
+	// screen that validates and stores it.
 	token := config.ResolveToken(cfg.Token)
-	if token == "" {
-		fmt.Fprintln(os.Stderr, `microchat needs a Hugging Face API token.
-
-Create a fine-grained token with the "Make calls to Inference Providers"
-permission at:
-
-    https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained
-
-Then provide it one of these ways:
-  - export HF_TOKEN=hf_...
-  - add 'token = "hf_..."' to `+config.Dir()+`/config.toml
-  - log in with the hf CLI (hf auth login)`)
-		os.Exit(1)
-	}
-
 	client := api.NewClient(token)
 	store := session.NewStore(config.DataDir())
 
@@ -100,7 +87,7 @@ Then provide it one of these ways:
 		sess = newSession()
 	}
 
-	app := ui.NewApp(cfg, client, store, config.CacheDir(), sess, openSessions)
+	app := ui.NewApp(cfg, client, store, config.CacheDir(), sess, openSessions, token == "")
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fatalf("%v", err)

@@ -43,6 +43,17 @@ type ctrlCTimeoutMsg struct{}
 type openPickerMsg struct{}
 type openSessionsMsg struct{}
 type openSettingsMsg struct{}
+type openTokenMsg struct{}
+
+type tokenValidatedMsg struct {
+	token string
+	user  string
+	err   error
+}
+type tokenAcceptedMsg struct {
+	token string
+	user  string
+}
 type toggleHelpMsg struct{}
 type closeOverlayMsg struct{}
 type newSessionMsg struct{}

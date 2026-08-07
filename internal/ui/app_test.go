@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/mitchcrum/microchat/internal/api"
@@ -41,6 +43,11 @@ func runCmd(cmd tea.Cmd) []tea.Msg {
 	if msg == nil {
 		return nil
 	}
+	// Cursor blink messages self-perpetuate (each one schedules the next);
+	// in this synchronous driver they'd loop forever, so drop them.
+	if _, ok := msg.(cursor.BlinkMsg); ok {
+		return nil
+	}
 	if batch, ok := msg.(tea.BatchMsg); ok {
 		var out []tea.Msg
 		for _, c := range batch {
@@ -67,7 +74,7 @@ func newTestApp(t *testing.T, srvURL string) *App {
 	sess := session.New("test/model", "prov",
 		&api.Pricing{Input: 1, Output: 2}, 128000, false,
 		session.GenParams{Temperature: 0.7, MaxTokens: 100})
-	return NewApp(cfg, client, store, t.TempDir(), sess, false)
+	return NewApp(cfg, client, store, t.TempDir(), sess, false, false)
 }
 
 func TestChatEndToEnd(t *testing.T) {
@@ -218,6 +225,115 @@ func TestOverlaysAndSettings(t *testing.T) {
 	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
 	if app.chat.sess.Params.Temperature != 0.1 {
 		t.Errorf("temperature = %v, want 0.1", app.chat.sess.Params.Temperature)
+	}
+}
+
+func quits(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	for _, msg := range runCmd(cmd) {
+		if _, ok := msg.(tea.QuitMsg); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func TestQuitKeys(t *testing.T) {
+	// ctrl+q quits immediately from any mode.
+	app := newTestApp(t, "http://unused")
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	if !quits(cmd) {
+		t.Error("ctrl+q did not quit from chat")
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyCtrlP})
+	_, cmd = app.Update(tea.KeyMsg{Type: tea.KeyCtrlQ})
+	if !quits(cmd) {
+		t.Error("ctrl+q did not quit from picker")
+	}
+
+	// Double ctrl+c quits; note we deliberately do NOT execute the returned
+	// tick command (it would sleep 1.5s and disarm).
+	app2 := newTestApp(t, "http://unused")
+	drive(t, app2, tea.WindowSizeMsg{Width: 80, Height: 24})
+	_, first := app2.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if quits(first) {
+		t.Error("single ctrl+c must not quit")
+	}
+	_, second := app2.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !quits(second) {
+		t.Error("double ctrl+c did not quit")
+	}
+
+	// ctrl+d quits on empty input.
+	app3 := newTestApp(t, "http://unused")
+	drive(t, app3, tea.WindowSizeMsg{Width: 80, Height: 24})
+	_, cmd = app3.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	if !quits(cmd) {
+		t.Error("ctrl+d did not quit on empty input")
+	}
+
+	// /quit slash command quits.
+	app4 := newTestApp(t, "http://unused")
+	drive(t, app4, tea.WindowSizeMsg{Width: 80, Height: 24})
+	drive(t, app4, typeKeys("/quit")...)
+	_, cmd = app4.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !quits(cmd) {
+		t.Error("/quit did not quit")
+	}
+}
+
+func TestTokenSetupFlow(t *testing.T) {
+	whoami := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer hf_good" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"name":"mitch"}`)
+	}))
+	defer whoami.Close()
+	oldURL := api.WhoamiURL
+	api.WhoamiURL = whoami.URL
+	defer func() { api.WhoamiURL = oldURL }()
+
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+
+	client := api.NewClient("")
+	store := session.NewStore(t.TempDir())
+	sess := session.New("test/model", "cheapest", nil, 0, false, session.GenParams{})
+	app := NewApp(config.Default(), client, store, t.TempDir(), sess, false, true)
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	if app.mode != modeToken {
+		t.Fatalf("mode = %v, want token screen on first run", app.mode)
+	}
+
+	// A bad token is rejected and we stay on the screen.
+	drive(t, app, typeKeys("hf_bad")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeToken || app.token.err == "" {
+		t.Fatalf("bad token: mode=%v err=%q", app.mode, app.token.err)
+	}
+
+	// Clear and enter the good token: validated, saved, into chat.
+	app.token.input.Reset()
+	drive(t, app, typeKeys("hf_good")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.mode != modeChat {
+		t.Fatalf("mode = %v, want chat after valid token (err=%q)", app.mode, app.token.err)
+	}
+	saved, err := os.ReadFile(config.TokenFilePath())
+	if err != nil {
+		t.Fatalf("token file not written: %v", err)
+	}
+	if strings.TrimSpace(string(saved)) != "hf_good" {
+		t.Errorf("saved token = %q", saved)
+	}
+	if config.ResolveToken("") != "hf_good" {
+		t.Error("ResolveToken does not find the saved token")
 	}
 }
 

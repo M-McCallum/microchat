@@ -31,15 +31,16 @@ make install
 
 ## Setup
 
-Create a fine-grained token with the **"Make calls to Inference Providers"**
-permission at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained), then either:
+Just run `microchat` — on first launch it opens a token screen. Create a
+fine-grained token with the **"Make calls to Inference Providers"** permission
+at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained),
+paste it in, and microchat validates it and stores it in
+`~/.config/microchat/token` (mode 0600). Re-run the screen anytime with
+`/token`.
 
-```sh
-export HF_TOKEN=hf_...
-```
-
-or add `token = "hf_..."` to `~/.config/microchat/config.toml`, or just be
-logged in with the `hf` CLI — microchat finds its stored token automatically.
+Alternatively, any of these are picked up automatically (highest priority
+first): `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` env vars, `token = "hf_..."` in
+the config file, or an existing `hf` CLI login.
 
 ## Usage
 
@@ -57,6 +58,7 @@ microchat -m org/model # start with a specific model
 | `enter` | send |
 | `alt+enter` / `ctrl+j` | newline (or end a line with `\`) |
 | `esc` | interrupt stream / clear input / back |
+| `ctrl+q` | quit immediately, from anywhere |
 | `ctrl+c` ×2 | quit (single press clears/interrupts) |
 | `ctrl+d` | quit (empty input) |
 | `ctrl+z` | undo in input |
@@ -69,7 +71,7 @@ microchat -m org/model # start with a specific model
 | `ctrl+n` | new session |
 | `?` | help |
 
-Slash commands: `/model` `/resume` `/settings` `/clear` `/copy` `/export` `/help`
+Slash commands: `/model` `/resume` `/settings` `/clear` `/copy` `/export` `/token` `/quit` `/help`
 
 ## Config
 
