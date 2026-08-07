@@ -14,6 +14,7 @@ import (
 	"github.com/mitchcrum/microchat/internal/config"
 	"github.com/mitchcrum/microchat/internal/session"
 	"github.com/mitchcrum/microchat/internal/theme"
+	"github.com/mitchcrum/microchat/internal/tools"
 )
 
 type mode int
@@ -54,10 +55,11 @@ func NewApp(cfg *config.Config, client *api.Client, store *session.Store,
 	st := theme.Resolve(cfg.Theme, cfg.Themes).Styles()
 	km := config.KeymapFromConfig(cfg.Keys)
 
+	reg := tools.Default(tools.Options{TavilyKey: cfg.Tools.TavilyKey})
 	a := &App{
 		cfg: cfg, km: km, st: st,
 		client: client, store: store, cacheDir: cacheDir,
-		chat:     newChatModel(km, st, client, store, sess),
+		chat:     newChatModel(km, st, client, store, sess, reg, cfg.Tools),
 		picker:   newPickerModel(st),
 		sessions: newSessionsModel(st),
 		settings: newSettingsModel(st),
@@ -121,7 +123,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Streaming and other chat-owned async messages always go to chat, even
 	// when an overlay is open.
-	case streamStartedMsg, streamDeltaMsg, streamDoneMsg,
+	case streamStartedMsg, streamDeltaMsg, streamDoneMsg, toolResultsMsg,
 		clipboardResultMsg, exportedMsg, sessionSavedMsg:
 		var cmd tea.Cmd
 		a.chat, cmd = a.chat.Update(msg)
@@ -164,6 +166,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s := a.chat.sess
 		s.Model, s.Provider = msg.model, msg.provider
 		s.Pricing, s.CtxLen, s.IsFree = msg.pricing, msg.ctxLen, msg.isFree
+		s.SupportsTools = msg.supportsTools
 		a.chat.setNotice(fmt.Sprintf("using %s via %s", shortModel(msg.model), msg.provider), false)
 		a.chat.refreshViewport(false)
 		a.mode = modeChat
@@ -286,6 +289,7 @@ func (a *App) openSessions() tea.Cmd {
 func (a *App) newSession() tea.Cmd {
 	old := a.chat.sess
 	s := session.New(old.Model, old.Provider, old.Pricing, old.CtxLen, old.IsFree, old.Params)
+	s.SupportsTools = old.SupportsTools
 	a.chat.setSession(s)
 	a.mode = modeChat
 	return nil
@@ -316,6 +320,7 @@ func (a *App) resolveSessionProvider(models []api.Model) tea.Cmd {
 		if pick != nil {
 			s.Provider = pick.Name
 			s.Pricing, s.CtxLen, s.IsFree = pick.Pricing, pick.ContextLength, pick.IsFree
+			s.SupportsTools = pick.SupportsTools
 			a.chat.refreshViewport(false)
 		}
 		return nil
@@ -358,7 +363,7 @@ func (a *App) helpView() string {
 	b.WriteString(fmt.Sprintf("%s  %s\n", a.st.Accent.Render(fmt.Sprintf("%12s", "ctrl+c ×2")), a.st.Text.Render("quit")))
 	b.WriteString(fmt.Sprintf("%s  %s\n", a.st.Accent.Render(fmt.Sprintf("%12s", "↑ (empty)")), a.st.Text.Render("recall previous messages")))
 	b.WriteString("\n" + a.st.Title.Render("slash commands") + "\n\n")
-	b.WriteString(a.st.Text.Render("/model  /resume  /settings  /clear  /copy  /export  /token  /quit  /help") + "\n\n")
+	b.WriteString(a.st.Text.Render("/model  /resume  /settings  /tools  /clear  /copy  /export  /token  /quit  /help") + "\n\n")
 	b.WriteString(a.st.Dim.Render("any key to close"))
 
 	box := a.st.InputBorder.Padding(1, 3).Render(b.String())

@@ -15,6 +15,12 @@ type Params struct {
 	SystemPrompt string  `toml:"system_prompt"`
 }
 
+type Tools struct {
+	Enabled   bool   `toml:"enabled"`
+	TavilyKey string `toml:"tavily_key"` // switches web_search from DuckDuckGo to Tavily
+	MaxRounds int    `toml:"max_rounds"` // tool-call rounds per user message
+}
+
 type Config struct {
 	Theme           string `toml:"theme"`
 	DefaultModel    string `toml:"default_model"`
@@ -22,6 +28,7 @@ type Config struct {
 	Token           string `toml:"token"`
 
 	Params Params `toml:"params"`
+	Tools  Tools  `toml:"tools"`
 
 	// Keys maps action names to key strings, overriding the default keymap.
 	Keys map[string]string `toml:"keys"`
@@ -39,6 +46,10 @@ func Default() *Config {
 		Params: Params{
 			Temperature: 0.7,
 			MaxTokens:   4096,
+		},
+		Tools: Tools{
+			Enabled:   true,
+			MaxRounds: 5,
 		},
 	}
 }
@@ -93,6 +104,9 @@ func loadFrom(path string) (*Config, error) {
 	}
 	if cfg.DefaultProvider == "" {
 		cfg.DefaultProvider = "cheapest"
+	}
+	if cfg.Tools.MaxRounds <= 0 {
+		cfg.Tools.MaxRounds = 5
 	}
 	return cfg, nil
 }

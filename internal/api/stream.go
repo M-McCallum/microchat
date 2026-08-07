@@ -12,8 +12,34 @@ import (
 )
 
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // assistant messages
+	ToolCallID string     `json:"tool_call_id,omitempty"` // role "tool" messages
+}
+
+// ToolSpec declares a callable function to the model (OpenAI tools format).
+type ToolSpec struct {
+	Type     string       `json:"type"` // "function"
+	Function ToolFunction `json:"function"`
+}
+
+type ToolFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+// ToolCall is a model's request to invoke a declared tool.
+type ToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // JSON-encoded
 }
 
 type streamOptions struct {
@@ -25,6 +51,7 @@ type ChatRequest struct {
 	Messages    []ChatMessage `json:"messages"`
 	Temperature float64       `json:"temperature,omitempty"`
 	MaxTokens   int           `json:"max_tokens,omitempty"`
+	Tools       []ToolSpec    `json:"tools,omitempty"`
 
 	stream        bool
 	streamOptions *streamOptions
@@ -45,19 +72,29 @@ type Usage struct {
 }
 
 // StreamEvent is one event from a streaming chat completion. Delta carries
-// incremental text; the final event has Done=true with optional Usage/Err.
-// A context-cancellation shows up as Done with Err == context.Canceled.
+// incremental text; the final event has Done=true with optional Usage,
+// accumulated ToolCalls, and/or Err. A context-cancellation shows up as Done
+// with Err == context.Canceled.
 type StreamEvent struct {
-	Delta string
-	Done  bool
-	Usage *Usage
-	Err   error
+	Delta     string
+	Done      bool
+	Usage     *Usage
+	ToolCalls []ToolCall
+	Err       error
 }
 
 type streamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *Usage `json:"usage"`
@@ -76,9 +113,10 @@ type apiError struct {
 func (c *Client) StreamChat(ctx context.Context, req ChatRequest, ch chan<- StreamEvent) {
 	defer close(ch)
 
+	var toolCalls []ToolCall
 	done := func(u *Usage, err error) {
 		select {
-		case ch <- StreamEvent{Done: true, Usage: u, Err: err}:
+		case ch <- StreamEvent{Done: true, Usage: u, ToolCalls: toolCalls, Err: err}:
 		case <-ctx.Done():
 		}
 	}
@@ -138,9 +176,26 @@ func (c *Client) StreamChat(ctx context.Context, req ChatRequest, ch chan<- Stre
 		if chunk.Usage != nil {
 			usage = chunk.Usage
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		delta := chunk.Choices[0].Delta
+		// Tool calls stream as fragments keyed by index: the id and name
+		// arrive once, the JSON arguments in pieces.
+		for _, tc := range delta.ToolCalls {
+			for len(toolCalls) <= tc.Index {
+				toolCalls = append(toolCalls, ToolCall{Type: "function"})
+			}
+			cur := &toolCalls[tc.Index]
+			if tc.ID != "" {
+				cur.ID = tc.ID
+			}
+			cur.Function.Name += tc.Function.Name
+			cur.Function.Arguments += tc.Function.Arguments
+		}
+		if delta.Content != "" {
 			select {
-			case ch <- StreamEvent{Delta: chunk.Choices[0].Delta.Content}:
+			case ch <- StreamEvent{Delta: delta.Content}:
 			case <-ctx.Done():
 				return
 			}

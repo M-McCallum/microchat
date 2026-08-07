@@ -220,11 +220,12 @@ func (m *pickerModel) exitProviderStage() {
 func pickMsg(mod api.Model, p api.Provider) tea.Cmd {
 	return func() tea.Msg {
 		return modelPickedMsg{
-			model:    mod.ID,
-			provider: p.Name,
-			pricing:  p.Pricing,
-			ctxLen:   p.ContextLength,
-			isFree:   p.IsFree,
+			model:         mod.ID,
+			provider:      p.Name,
+			pricing:       p.Pricing,
+			ctxLen:        p.ContextLength,
+			isFree:        p.IsFree,
+			supportsTools: p.SupportsTools,
 		}
 	}
 }

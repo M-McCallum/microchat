@@ -26,12 +26,15 @@ type Usage struct {
 }
 
 type Message struct {
-	Role        string    `json:"role"` // "user" | "assistant"
-	Content     string    `json:"content"`
-	Interrupted bool      `json:"interrupted,omitempty"`
-	Usage       *Usage    `json:"usage,omitempty"`
-	CostUSD     float64   `json:"cost_usd,omitempty"`
-	Time        time.Time `json:"time"`
+	Role        string         `json:"role"` // "user" | "assistant" | "tool"
+	Content     string         `json:"content"`
+	Interrupted bool           `json:"interrupted,omitempty"`
+	Usage       *Usage         `json:"usage,omitempty"`
+	CostUSD     float64        `json:"cost_usd,omitempty"`
+	ToolCalls   []api.ToolCall `json:"tool_calls,omitempty"`   // assistant
+	ToolCallID  string         `json:"tool_call_id,omitempty"` // tool
+	ToolName    string         `json:"tool_name,omitempty"`    // tool
+	Time        time.Time      `json:"time"`
 }
 
 type Totals struct {
@@ -49,9 +52,11 @@ type Session struct {
 
 	Model    string       `json:"model"`
 	Provider string       `json:"provider"` // concrete provider, or "cheapest"
-	Pricing  *api.Pricing `json:"pricing,omitempty"`
-	CtxLen   int          `json:"context_length,omitempty"`
-	IsFree   bool         `json:"is_free,omitempty"`
+	Pricing       *api.Pricing `json:"pricing,omitempty"`
+	CtxLen        int          `json:"context_length,omitempty"`
+	IsFree        bool         `json:"is_free,omitempty"`
+	SupportsTools bool         `json:"supports_tools,omitempty"`
+	ToolsDisabled bool         `json:"tools_disabled,omitempty"` // per-session /tools toggle
 
 	Params   GenParams `json:"params"`
 	Messages []Message `json:"messages"`
@@ -100,6 +105,25 @@ func (s *Session) AddUserMessage(content string) {
 // provider returned no usage, tokens are estimated at ~4 chars/token; prompt
 // size is estimated from the full request text.
 func (s *Session) AddAssistantMessage(content string, usage *api.Usage, interrupted bool) {
+	s.addAssistant(content, usage, interrupted, nil)
+}
+
+// AddAssistantToolCalls records an intermediate assistant turn that requested
+// tool invocations (its usage/cost is tracked like any other turn).
+func (s *Session) AddAssistantToolCalls(content string, calls []api.ToolCall, usage *api.Usage) {
+	s.addAssistant(content, usage, false, calls)
+}
+
+// AddToolResult records the local execution result of one tool call.
+func (s *Session) AddToolResult(callID, name, content string) {
+	s.Messages = append(s.Messages, Message{
+		Role: "tool", Content: content,
+		ToolCallID: callID, ToolName: name, Time: time.Now(),
+	})
+	s.UpdatedAt = time.Now()
+}
+
+func (s *Session) addAssistant(content string, usage *api.Usage, interrupted bool, calls []api.ToolCall) {
 	u := Usage{}
 	if usage != nil {
 		u.PromptTokens = usage.PromptTokens
@@ -117,7 +141,7 @@ func (s *Session) AddAssistantMessage(content string, usage *api.Usage, interrup
 	cost := s.Cost(u)
 	s.Messages = append(s.Messages, Message{
 		Role: "assistant", Content: content, Interrupted: interrupted,
-		Usage: &u, CostUSD: cost, Time: time.Now(),
+		Usage: &u, CostUSD: cost, ToolCalls: calls, Time: time.Now(),
 	})
 	s.Totals.PromptTokens += u.PromptTokens
 	s.Totals.CompletionTokens += u.CompletionTokens
@@ -147,14 +171,18 @@ func (s *Session) LastAssistant() string {
 	return ""
 }
 
-// ChatMessages builds the API message list, including the system prompt.
+// ChatMessages builds the API message list, including the system prompt and
+// any tool-call/tool-result exchanges.
 func (s *Session) ChatMessages() []api.ChatMessage {
 	var out []api.ChatMessage
 	if strings.TrimSpace(s.Params.SystemPrompt) != "" {
 		out = append(out, api.ChatMessage{Role: "system", Content: s.Params.SystemPrompt})
 	}
 	for _, m := range s.Messages {
-		out = append(out, api.ChatMessage{Role: m.Role, Content: m.Content})
+		out = append(out, api.ChatMessage{
+			Role: m.Role, Content: m.Content,
+			ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID,
+		})
 	}
 	return out
 }

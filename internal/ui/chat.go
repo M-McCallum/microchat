@@ -2,7 +2,9 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/mitchcrum/microchat/internal/config"
 	"github.com/mitchcrum/microchat/internal/session"
 	"github.com/mitchcrum/microchat/internal/theme"
+	"github.com/mitchcrum/microchat/internal/tools"
 )
 
 const maxUndo = 50
@@ -32,6 +35,12 @@ type chatModel struct {
 	store  *session.Store
 	sess   *session.Session
 	md     *mdCache
+
+	tools         *tools.Registry
+	toolsEnabled  bool // config master switch
+	maxToolRounds int
+	toolRounds    int    // rounds used for the current user message
+	runningTool   string // shown in the status bar while tools execute
 
 	// streaming state; gen invalidates events from interrupted requests
 	gen         int
@@ -53,7 +62,8 @@ type chatModel struct {
 }
 
 func newChatModel(km config.Keymap, st *theme.Styles, client *api.Client,
-	store *session.Store, sess *session.Session) chatModel {
+	store *session.Store, sess *session.Session,
+	reg *tools.Registry, toolsCfg config.Tools) chatModel {
 
 	ta := textarea.New()
 	ta.Placeholder = "Send a message (enter to send · alt+enter newline · / commands)"
@@ -72,8 +82,28 @@ func newChatModel(km config.Keymap, st *theme.Styles, client *api.Client,
 	return chatModel{
 		ta: ta, spin: sp, km: km, st: st,
 		client: client, store: store, sess: sess,
-		md: newMDCache(st.Theme.GlamourStyle),
+		md:    newMDCache(st.Theme.GlamourStyle),
+		tools: reg, toolsEnabled: toolsCfg.Enabled, maxToolRounds: toolsCfg.MaxRounds,
 	}
+}
+
+// toolsActive reports whether tool specs should be sent with requests.
+func (m *chatModel) toolsActive() bool {
+	return m.tools != nil && m.toolsEnabled &&
+		m.sess.SupportsTools && !m.sess.ToolsDisabled
+}
+
+func (m *chatModel) buildRequest() api.ChatRequest {
+	req := api.ChatRequest{
+		Model:       m.sess.ModelRef(),
+		Messages:    m.sess.ChatMessages(),
+		Temperature: m.sess.Params.Temperature,
+		MaxTokens:   m.sess.Params.MaxTokens,
+	}
+	if m.toolsActive() {
+		req.Tools = m.tools.Specs()
+	}
+	return req
 }
 
 func (m chatModel) Init() tea.Cmd { return textarea.Blink }
@@ -148,6 +178,12 @@ func (m chatModel) Update(msg tea.Msg) (chatModel, tea.Cmd) {
 			return m, nil
 		}
 		return m.finishStream(msg)
+
+	case toolResultsMsg:
+		if msg.gen != m.gen {
+			return m, nil
+		}
+		return m.continueWithToolResults(msg)
 
 	case clipboardResultMsg:
 		if msg.err != nil {
@@ -315,20 +351,15 @@ func (m *chatModel) send() tea.Cmd {
 	m.sess.AddUserMessage(v)
 
 	m.gen++
+	m.toolRounds = 0
 	m.streaming = true
 	m.pending.Reset()
 	m.streamStart = time.Now()
 	m.refreshViewport(true)
 
-	req := api.ChatRequest{
-		Model:       m.sess.ModelRef(),
-		Messages:    m.sess.ChatMessages(),
-		Temperature: m.sess.Params.Temperature,
-		MaxTokens:   m.sess.Params.MaxTokens,
-	}
 	return tea.Batch(
 		m.spin.Tick,
-		startStreamCmd(m.client, req, m.gen),
+		startStreamCmd(m.client, m.buildRequest(), m.gen),
 		saveCmd(m.store, m.sess),
 	)
 }
@@ -355,6 +386,22 @@ func (m *chatModel) slashCommand(v string) tea.Cmd {
 	case "/token":
 		clear()
 		return func() tea.Msg { return openTokenMsg{} }
+	case "/tools":
+		clear()
+		switch {
+		case !m.toolsEnabled:
+			m.setNotice("tools are disabled in config ([tools] enabled = false)", true)
+		case !m.sess.SupportsTools:
+			m.setNotice("provider "+m.sess.Provider+" does not support tools — pick another with ctrl+p", true)
+		default:
+			m.sess.ToolsDisabled = !m.sess.ToolsDisabled
+			if m.sess.ToolsDisabled {
+				m.setNotice("tools off for this session", false)
+			} else {
+				m.setNotice("tools on for this session", false)
+			}
+		}
+		return nil
 	case "/quit", "/exit":
 		return tea.Quit
 	case "/copy":
@@ -388,6 +435,7 @@ func (m *chatModel) interrupt(keepPartial bool) {
 	}
 	m.gen++
 	m.streaming = false
+	m.runningTool = ""
 	if keepPartial && m.pending.Len() > 0 {
 		m.sess.AddAssistantMessage(m.pending.String(), nil, true)
 	}
@@ -396,9 +444,32 @@ func (m *chatModel) interrupt(keepPartial bool) {
 }
 
 func (m chatModel) finishStream(msg streamDoneMsg) (chatModel, tea.Cmd) {
+	// The model wants tools: record the request, execute locally, continue.
+	if msg.err == nil && len(msg.toolCalls) > 0 && m.toolRounds < m.maxToolRounds {
+		m.toolRounds++
+		content := m.pending.String()
+		m.pending.Reset()
+		m.sess.AddAssistantToolCalls(content, msg.toolCalls, msg.usage)
+		m.runningTool = describeToolCalls(msg.toolCalls)
+		m.refreshViewport(false)
+		return m, tea.Batch(
+			execToolsCmd(m.tools, msg.toolCalls, m.gen),
+			saveCmd(m.store, m.sess),
+		)
+	}
+
 	m.streaming = false
+	m.runningTool = ""
 	content := m.pending.String()
 	m.pending.Reset()
+
+	if msg.err == nil && len(msg.toolCalls) > 0 {
+		// Round cap hit: don't execute, surface what we have.
+		m.sess.AddAssistantToolCalls(content, nil, msg.usage)
+		m.setNotice(fmt.Sprintf("stopped after %d tool rounds", m.maxToolRounds), true)
+		m.refreshViewport(false)
+		return m, saveCmd(m.store, m.sess)
+	}
 
 	if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 		if content != "" {
@@ -417,6 +488,59 @@ func (m chatModel) finishStream(msg streamDoneMsg) (chatModel, tea.Cmd) {
 	}
 	m.refreshViewport(false)
 	return m, saveCmd(m.store, m.sess)
+}
+
+// continueWithToolResults appends the executed tool outputs to the session
+// and starts the next completion round.
+func (m chatModel) continueWithToolResults(msg toolResultsMsg) (chatModel, tea.Cmd) {
+	for _, r := range msg.results {
+		m.sess.AddToolResult(r.callID, r.name, r.content)
+	}
+	m.runningTool = ""
+	m.pending.Reset()
+	m.refreshViewport(false)
+	return m, tea.Batch(
+		startStreamCmd(m.client, m.buildRequest(), m.gen),
+		saveCmd(m.store, m.sess),
+	)
+}
+
+// describeToolCalls renders a short status like `web_search("go 1.25")`.
+func describeToolCalls(calls []api.ToolCall) string {
+	if len(calls) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(calls))
+	for _, c := range calls {
+		parts = append(parts, c.Function.Name+"("+toolArgSummary(c.Function.Arguments)+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func toolArgSummary(args string) string {
+	var parsed map[string]any
+	if json.Unmarshal([]byte(args), &parsed) == nil {
+		for _, key := range []string{"query", "url"} {
+			if v, ok := parsed[key].(string); ok {
+				return "“" + truncateStr(v, 48) + "”"
+			}
+		}
+	}
+	return truncateStr(strings.Join(strings.Fields(args), " "), 48)
+}
+
+func truncateStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 func (m *chatModel) setNotice(s string, isErr bool) {
@@ -452,25 +576,42 @@ func (m *chatModel) renderTranscript() string {
 
 	assistantLabel := m.st.AssistantLabel.Render("● " + shortModel(m.sess.Model))
 	for i, msg := range m.sess.Messages {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		if msg.Role == "user" {
+		switch msg.Role {
+		case "user":
+			if i > 0 {
+				b.WriteString("\n")
+			}
 			b.WriteString(m.st.UserLabel.Render("● You") + "\n")
 			b.WriteString(wrap.Inherit(m.st.Text).Render(msg.Content) + "\n")
-			continue
-		}
-		b.WriteString(assistantLabel + "\n")
-		b.WriteString(m.md.render(i, msg.Content) + "\n")
-		if msg.Interrupted {
-			b.WriteString(m.st.Dim.Render("  (interrupted)") + "\n")
+
+		case "tool":
+			// One dim line per result; full content went to the model only.
+			b.WriteString(m.st.Dim.Render(fmt.Sprintf("  ↳ %s: %s",
+				msg.ToolName, truncateStr(firstLine(msg.Content), 80))) + "\n")
+
+		default: // assistant
+			if len(msg.ToolCalls) > 0 {
+				if msg.Content != "" {
+					b.WriteString("\n" + assistantLabel + "\n")
+					b.WriteString(m.md.render(i, msg.Content) + "\n")
+				}
+				b.WriteString(m.st.Dim.Render("  ⚙ "+describeToolCalls(msg.ToolCalls)) + "\n")
+				continue
+			}
+			b.WriteString("\n" + assistantLabel + "\n")
+			b.WriteString(m.md.render(i, msg.Content) + "\n")
+			if msg.Interrupted {
+				b.WriteString(m.st.Dim.Render("  (interrupted)") + "\n")
+			}
 		}
 	}
 
 	if m.streaming {
-		b.WriteString("\n" + assistantLabel + "\n")
 		if m.pending.Len() > 0 {
+			b.WriteString("\n" + assistantLabel + "\n")
 			b.WriteString(wrap.Inherit(m.st.Text).Render(m.pending.String()) + "\n")
+		} else if m.runningTool == "" && m.toolRounds == 0 {
+			b.WriteString("\n" + assistantLabel + "\n")
 		}
 	}
 	return b.String()
@@ -481,7 +622,8 @@ func (m chatModel) View() string {
 		return "loading…"
 	}
 	status := renderStatusBar(m.st, m.width, m.sess,
-		m.streaming, m.spin.View(), m.streamStart, m.notice, m.noticeErr)
+		m.streaming, m.spin.View(), m.streamStart, m.runningTool,
+		m.toolsActive(), m.notice, m.noticeErr)
 	input := m.st.InputBorder.Width(m.width - 2).Render(m.ta.View())
 	return m.vp.View() + "\n" + status + "\n" + input
 }

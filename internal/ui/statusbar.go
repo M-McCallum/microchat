@@ -25,12 +25,16 @@ func formatTokens(n int) string {
 // During streaming the right side shows the spinner and elapsed time; a
 // transient notice (copied / exported / error) overrides the right side.
 func renderStatusBar(st *theme.Styles, width int, sess *session.Session,
-	streaming bool, spin string, started time.Time, notice string, noticeErr bool) string {
+	streaming bool, spin string, started time.Time,
+	runningTool string, toolsActive bool, notice string, noticeErr bool) string {
 
 	sep := st.StatusBar.Render(" │ ")
 
 	left := st.StatusAccent.Render(" "+shortModel(sess.Model)) +
 		st.StatusBar.Render(":"+sess.Provider)
+	if toolsActive {
+		left += st.StatusBar.Render(" ⚒")
+	}
 
 	mid := st.StatusBar.Render(fmt.Sprintf("▲%s ▼%s tok · %s session",
 		formatTokens(sess.Totals.PromptTokens),
@@ -45,6 +49,8 @@ func renderStatusBar(st *theme.Styles, width int, sess *session.Session,
 			s = s.Foreground(lipgloss.Color(st.Theme.Error))
 		}
 		right = s.Render(notice)
+	case runningTool != "":
+		right = st.StatusBar.Render(spin + "running " + runningTool + " · esc to interrupt")
 	case streaming:
 		right = st.StatusBar.Render(fmt.Sprintf("%s streaming %.1fs · esc to interrupt",
 			spin, time.Since(started).Seconds()))

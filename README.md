@@ -17,6 +17,10 @@ cheapest before you spend a cent.
   session in the status bar (`~` marks estimates when a provider omits usage).
 - **Themeable** — built-in `dark`, `light`, and `hf` themes plus user themes
   in the config file.
+- **Web tools** — models can call `web_search` and `fetch_url` (OpenAI-style
+  function calling) to answer with live information. Works out of the box via
+  DuckDuckGo; add a [Tavily](https://tavily.com) key for reliable,
+  LLM-optimized results. Toggle per session with `/tools`.
 - Markdown-rendered replies, `ctrl+y` copy, `ctrl+e` export to markdown.
 
 Works on macOS and Linux. Single static binary, no runtime deps.
@@ -71,7 +75,24 @@ microchat -m org/model # start with a specific model
 | `ctrl+n` | new session |
 | `?` | help |
 
-Slash commands: `/model` `/resume` `/settings` `/clear` `/copy` `/export` `/token` `/quit` `/help`
+Slash commands: `/model` `/resume` `/settings` `/tools` `/clear` `/copy` `/export` `/token` `/quit` `/help`
+
+### Tools
+
+When the session's provider supports function calling (the `✓ tools` column in
+the picker; a `⚒` shows in the status bar when active), models can search the
+web and read pages. Tool requests, results, and their token costs all appear
+in the transcript and session totals. Configure under `[tools]`:
+
+```toml
+[tools]
+enabled = true       # master switch (default true)
+tavily_key = ""      # use Tavily instead of DuckDuckGo for web_search
+max_rounds = 5       # tool-call rounds per user message
+```
+
+DuckDuckGo needs no key but occasionally rate-limits; Tavily's free tier
+(~1000 searches/month) is the reliable option.
 
 ## Config
 

@@ -135,6 +135,43 @@ func TestStreamChatCancel(t *testing.T) {
 	}
 }
 
+func TestStreamChatToolCallDeltas(t *testing.T) {
+	// id/name arrive once; JSON arguments stream in fragments; two calls
+	// interleave by index — all standard OpenAI streaming behavior.
+	srv := sseServer(t, []string{
+		`data: {"choices":[{"delta":{"content":"Let me check."}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"web_search","arguments":""}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"que"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"fetch_url","arguments":"{\"url\":\"x\"}"}}]}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ry\":\"go\"}"}}]}}]}`,
+		`data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":9}}`,
+		`data: [DONE]`,
+	}, 0)
+	defer srv.Close()
+
+	c := NewClient("test-token").WithBaseURL(srv.URL)
+	ch := make(chan StreamEvent, 16)
+	go c.StreamChat(context.Background(), ChatRequest{Model: "m"}, ch)
+	text, done := collect(ch)
+
+	if text != "Let me check." {
+		t.Errorf("text = %q", text)
+	}
+	if len(done.ToolCalls) != 2 {
+		t.Fatalf("tool calls = %+v, want 2", done.ToolCalls)
+	}
+	a, b := done.ToolCalls[0], done.ToolCalls[1]
+	if a.ID != "call_a" || a.Function.Name != "web_search" || a.Function.Arguments != `{"query":"go"}` {
+		t.Errorf("call a = %+v", a)
+	}
+	if b.ID != "call_b" || b.Function.Name != "fetch_url" || b.Function.Arguments != `{"url":"x"}` {
+		t.Errorf("call b = %+v", b)
+	}
+	if done.Usage == nil || done.Usage.CompletionTokens != 9 {
+		t.Errorf("usage = %+v", done.Usage)
+	}
+}
+
 func TestStreamChatHTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusPaymentRequired)

@@ -2,11 +2,13 @@ package ui
 
 import (
 	"context"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/mitchcrum/microchat/internal/api"
 	"github.com/mitchcrum/microchat/internal/session"
+	"github.com/mitchcrum/microchat/internal/tools"
 )
 
 // --- async results ---
@@ -25,9 +27,21 @@ type streamDeltaMsg struct {
 	text string
 }
 type streamDoneMsg struct {
-	gen   int
-	usage *api.Usage
-	err   error
+	gen       int
+	usage     *api.Usage
+	toolCalls []api.ToolCall
+	err       error
+}
+
+type toolResult struct {
+	callID  string
+	name    string
+	content string
+}
+
+type toolResultsMsg struct {
+	gen     int
+	results []toolResult
 }
 
 type clipboardResultMsg struct{ err error }
@@ -59,11 +73,12 @@ type closeOverlayMsg struct{}
 type newSessionMsg struct{}
 
 type modelPickedMsg struct {
-	model    string
-	provider string
-	pricing  *api.Pricing
-	ctxLen   int
-	isFree   bool
+	model         string
+	provider      string
+	pricing       *api.Pricing
+	ctxLen        int
+	isFree        bool
+	supportsTools bool
 }
 
 type sessionPickedMsg struct{ sess *session.Session }
@@ -74,7 +89,7 @@ type settingsAppliedMsg struct{ params session.GenParams }
 
 func loadModelsCmd(client *api.Client) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30e9)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		models, err := client.ListModels(ctx)
 		if err != nil {
@@ -86,7 +101,7 @@ func loadModelsCmd(client *api.Client) tea.Cmd {
 
 func loadTrendingCmd(cacheDir string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20e9)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		rank, err := api.TrendingRank(ctx, cacheDir)
 		if err != nil {
@@ -114,9 +129,27 @@ func pumpCmd(ch <-chan api.StreamEvent, gen int) tea.Cmd {
 			return streamDoneMsg{gen: gen}
 		}
 		if ev.Done {
-			return streamDoneMsg{gen: gen, usage: ev.Usage, err: ev.Err}
+			return streamDoneMsg{gen: gen, usage: ev.Usage, toolCalls: ev.ToolCalls, err: ev.Err}
 		}
 		return streamDeltaMsg{gen: gen, text: ev.Delta}
+	}
+}
+
+// execToolsCmd runs the model's requested tool calls locally. Failures are
+// fed back to the model as tool output so it can recover or explain.
+func execToolsCmd(reg *tools.Registry, calls []api.ToolCall, gen int) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		results := make([]toolResult, 0, len(calls))
+		for _, c := range calls {
+			out, err := reg.Execute(ctx, c.Function.Name, []byte(c.Function.Arguments))
+			if err != nil {
+				out = "error: " + err.Error()
+			}
+			results = append(results, toolResult{callID: c.ID, name: c.Function.Name, content: out})
+		}
+		return toolResultsMsg{gen: gen, results: results}
 	}
 }
 

@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +18,7 @@ import (
 	"github.com/mitchcrum/microchat/internal/api"
 	"github.com/mitchcrum/microchat/internal/config"
 	"github.com/mitchcrum/microchat/internal/session"
+	"github.com/mitchcrum/microchat/internal/tools"
 )
 
 // drive feeds messages through the real Update loop, executing every
@@ -334,6 +338,106 @@ func TestTokenSetupFlow(t *testing.T) {
 	}
 	if config.ResolveToken("") != "hf_good" {
 		t.Error("ResolveToken does not find the saved token")
+	}
+}
+
+type fakeSearchTool struct{ gotArgs []string }
+
+func (f *fakeSearchTool) Spec() api.ToolSpec {
+	return api.ToolSpec{Type: "function", Function: api.ToolFunction{
+		Name: "web_search", Description: "fake",
+		Parameters: map[string]any{"type": "object"},
+	}}
+}
+
+func (f *fakeSearchTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
+	f.gotArgs = append(f.gotArgs, string(args))
+	return "SEARCH RESULT: microchat is a TUI", nil
+}
+
+func TestToolLoopEndToEnd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if !strings.Contains(string(body), `"role":"tool"`) {
+			// Round 1: the model asks for a search.
+			if !strings.Contains(string(body), `"tools"`) {
+				t.Error("first request did not declare tools")
+			}
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"web_search","arguments":"{\"query\":\"microchat\"}"}}]}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}`+"\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		// Round 2: tool result present → final answer.
+		if !strings.Contains(string(body), "SEARCH RESULT: microchat is a TUI") {
+			t.Error("second request missing tool result content")
+		}
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"It is a TUI chat app."}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":8}}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	app := newTestApp(t, srv.URL)
+	fake := &fakeSearchTool{}
+	app.chat.tools = tools.NewRegistry(fake)
+	app.chat.sess.SupportsTools = true
+
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	drive(t, app, typeKeys("what is microchat?")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+
+	s := app.chat.sess
+	if len(s.Messages) != 4 {
+		t.Fatalf("messages = %d, want 4 (user, assistant+calls, tool, assistant): %+v",
+			len(s.Messages), s.Messages)
+	}
+	if len(s.Messages[1].ToolCalls) != 1 || s.Messages[1].ToolCalls[0].Function.Name != "web_search" {
+		t.Errorf("tool-call turn = %+v", s.Messages[1])
+	}
+	if s.Messages[2].Role != "tool" || s.Messages[2].ToolCallID != "c1" {
+		t.Errorf("tool result turn = %+v", s.Messages[2])
+	}
+	if s.Messages[3].Content != "It is a TUI chat app." {
+		t.Errorf("final answer = %q", s.Messages[3].Content)
+	}
+	if len(fake.gotArgs) != 1 || !strings.Contains(fake.gotArgs[0], "microchat") {
+		t.Errorf("tool args = %v", fake.gotArgs)
+	}
+	// Both rounds' usage must accumulate: 10+30 prompt, 5+8 completion.
+	if s.Totals.PromptTokens != 40 || s.Totals.CompletionTokens != 13 {
+		t.Errorf("totals = %+v", s.Totals)
+	}
+	if app.chat.streaming {
+		t.Error("still streaming after tool loop finished")
+	}
+
+	view := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(app.View(), "")
+	if !strings.Contains(view, "⚙ web_search") || !strings.Contains(view, "It is a TUI chat app.") {
+		t.Errorf("view missing tool activity or answer:\n%s", view)
+	}
+}
+
+func TestToolsNotSentWhenUnsupported(t *testing.T) {
+	sawTools := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"tools"`) {
+			sawTools = true
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"ok"}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	app := newTestApp(t, srv.URL) // SupportsTools defaults to false
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+	drive(t, app, typeKeys("hi")...)
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if sawTools {
+		t.Error("tools were sent to a provider that does not support them")
 	}
 }
 
