@@ -441,6 +441,54 @@ func TestToolsNotSentWhenUnsupported(t *testing.T) {
 	}
 }
 
+func TestSlashCommandMenu(t *testing.T) {
+	app := newTestApp(t, "http://unused")
+	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	// Typing "/t" narrows the menu to /tools and /token.
+	drive(t, app, typeKeys("/t")...)
+	got := app.chat.slashMatches
+	if len(got) != 2 || got[0].name != "/tools" || got[1].name != "/token" {
+		t.Fatalf("matches for /t = %+v", got)
+	}
+	// Menu appears in the rendered view with the selection marker.
+	view := regexp.MustCompile(`\x1b\[[0-9;]*m`).ReplaceAllString(app.View(), "")
+	if !strings.Contains(view, "▸ /tools") || !strings.Contains(view, "/token") {
+		t.Errorf("menu not rendered:\n%s", view)
+	}
+
+	// ↓ selects /token; tab completes it into the input.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyDown})
+	drive(t, app, tea.KeyMsg{Type: tea.KeyTab})
+	if got := app.chat.ta.Value(); got != "/token" {
+		t.Errorf("tab completed to %q, want /token", got)
+	}
+
+	// Non-command input shows no menu.
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc}) // clear
+	drive(t, app, typeKeys("hello")...)
+	if len(app.chat.slashMatches) != 0 {
+		t.Errorf("menu open for non-command input: %+v", app.chat.slashMatches)
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Enter runs the *selected* command even when partially typed:
+	// "/cl" + enter must execute /clear (new session).
+	app.chat.sess.AddUserMessage("old message")
+	oldID := app.chat.sess.ID
+	drive(t, app, typeKeys("/cl")...)
+	if len(app.chat.slashMatches) != 1 || app.chat.slashMatches[0].name != "/clear" {
+		t.Fatalf("matches for /cl = %+v", app.chat.slashMatches)
+	}
+	drive(t, app, tea.KeyMsg{Type: tea.KeyEnter})
+	if app.chat.sess.ID == oldID || len(app.chat.sess.Messages) != 0 {
+		t.Errorf("/clear via menu did not start a new session")
+	}
+	if len(app.chat.slashMatches) != 0 {
+		t.Errorf("menu still open after running command")
+	}
+}
+
 func TestUndoAndHistoryRecall(t *testing.T) {
 	app := newTestApp(t, "http://unused")
 	drive(t, app, tea.WindowSizeMsg{Width: 80, Height: 24})

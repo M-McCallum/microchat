@@ -24,6 +24,24 @@ import (
 
 const maxUndo = 50
 
+// slashCmds drives both dispatch help and the predictive completion menu
+// shown while typing a command. Aliases (/new, /exit) dispatch but are not
+// suggested.
+type slashCmd struct{ name, desc string }
+
+var slashCmds = []slashCmd{
+	{"/model", "choose model & provider"},
+	{"/resume", "resume a saved session"},
+	{"/settings", "temperature, max tokens, system prompt"},
+	{"/tools", "toggle web tools for this session"},
+	{"/clear", "start a new session"},
+	{"/copy", "copy last response to clipboard"},
+	{"/export", "export conversation to markdown"},
+	{"/token", "update Hugging Face token"},
+	{"/quit", "exit microchat"},
+	{"/help", "show help"},
+}
+
 type chatModel struct {
 	ta   textarea.Model
 	vp   viewport.Model
@@ -55,6 +73,10 @@ type chatModel struct {
 	undo      []string
 	recalling bool
 	histIdx   int
+
+	// predictive slash-command menu state
+	slashMatches []slashCmd
+	slashSel     int
 
 	notice    string
 	noticeErr bool
@@ -124,26 +146,62 @@ func (m *chatModel) setSession(s *session.Session) {
 func (m *chatModel) setSize(w, h int) {
 	m.width, m.height = w, h
 	m.ready = true
-	inputH := m.ta.Height() + 2 // rounded border
-	vpH := h - 1 - inputH       // 1 status bar line
-	if vpH < 1 {
-		vpH = 1
-	}
 	if m.vp.Width == 0 {
-		m.vp = viewport.New(w, vpH)
+		m.vp = viewport.New(w, 1)
 	} else {
-		m.vp.Width, m.vp.Height = w, vpH
+		m.vp.Width = w
 	}
 	m.ta.SetWidth(w - 4)
 	m.md.setWidth(w - 2)
+	m.layout()
 	m.refreshViewport(true)
+}
+
+// layout sizes the transcript viewport around the fixed chrome: status bar,
+// input box, and (when open) the slash-command menu.
+func (m *chatModel) layout() {
+	if !m.ready {
+		return
+	}
+	inputH := m.ta.Height() + 2 // rounded border
+	vpH := m.height - 1 - inputH - len(m.slashMatches)
+	if vpH < 1 {
+		vpH = 1
+	}
+	m.vp.Height = vpH
+}
+
+// updateSlashMenu recomputes command completions from the current input.
+// The menu is active while the input is a single "/"-prefixed word.
+func (m *chatModel) updateSlashMenu() {
+	v := m.ta.Value()
+	var matches []slashCmd
+	if strings.HasPrefix(v, "/") && !strings.ContainsAny(v, " \n") {
+		for _, c := range slashCmds {
+			if strings.HasPrefix(c.name, v) {
+				matches = append(matches, c)
+			}
+		}
+	}
+	changed := len(matches) != len(m.slashMatches)
+	m.slashMatches = matches
+	if changed {
+		m.slashSel = 0
+		wasBottom := m.vp.AtBottom()
+		m.layout()
+		if wasBottom {
+			m.vp.GotoBottom()
+		}
+	}
 }
 
 func (m chatModel) Update(msg tea.Msg) (chatModel, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case tea.KeyMsg:
-		return m.handleKey(msg)
+		next, cmd := m.handleKey(msg)
+		next.updateSlashMenu()
+		return next, cmd
 
 	case tea.MouseMsg:
 		var cmd tea.Cmd
@@ -214,6 +272,25 @@ func (m chatModel) Update(msg tea.Msg) (chatModel, tea.Cmd) {
 
 func (m chatModel) handleKey(msg tea.KeyMsg) (chatModel, tea.Cmd) {
 	m.notice = ""
+
+	// Slash-command menu navigation takes precedence while it's open.
+	if len(m.slashMatches) > 0 {
+		switch msg.String() {
+		case "up":
+			m.slashSel = (m.slashSel + len(m.slashMatches) - 1) % len(m.slashMatches)
+			return m, nil
+		case "down":
+			m.slashSel = (m.slashSel + 1) % len(m.slashMatches)
+			return m, nil
+		case "tab":
+			m.ta.SetValue(m.slashMatches[m.slashSel].name)
+			m.ta.CursorEnd()
+			return m, nil
+		case "enter":
+			m.ta.SetValue(m.slashMatches[m.slashSel].name)
+			return m, m.send()
+		}
+	}
 
 	switch {
 	case key.Matches(msg, m.km.Send):
@@ -627,5 +704,29 @@ func (m chatModel) View() string {
 		m.streaming, m.spin.View(), m.streamStart, m.runningTool,
 		m.toolsActive(), m.notice, m.noticeErr)
 	input := m.st.InputBorder.Width(m.width - 2).Render(m.ta.View())
-	return m.vp.View() + "\n" + status + "\n" + input
+	view := m.vp.View() + "\n" + status + "\n"
+	if menu := m.renderSlashMenu(); menu != "" {
+		view += menu + "\n"
+	}
+	return view + input
+}
+
+// renderSlashMenu draws the predictive command menu above the input:
+// ↑/↓ select, tab completes, enter runs.
+func (m chatModel) renderSlashMenu() string {
+	if len(m.slashMatches) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(m.slashMatches))
+	for i, c := range m.slashMatches {
+		name := fmt.Sprintf("%-10s", c.name)
+		if i == m.slashSel {
+			lines = append(lines,
+				m.st.Accent.Render(" ▸ "+name)+m.st.Text.Render(" "+c.desc))
+		} else {
+			lines = append(lines,
+				m.st.Dim.Render("   "+name)+m.st.Dim.Render(" "+c.desc))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
