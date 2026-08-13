@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/mitchcrum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/api"
 )
 
 const (

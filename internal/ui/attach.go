@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mitchcrum/microchat/internal/session"
+	"github.com/M-McCallum/microchat/internal/session"
 )
 
 const maxImageBytes = 10 << 20

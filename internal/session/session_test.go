@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mitchcrum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/api"
 )
 
 func newTestSession() *Session {

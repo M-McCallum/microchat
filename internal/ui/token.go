@@ -9,9 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/mitchcrum/microchat/internal/api"
-	"github.com/mitchcrum/microchat/internal/config"
-	"github.com/mitchcrum/microchat/internal/theme"
+	"github.com/M-McCallum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/config"
+	"github.com/M-McCallum/microchat/internal/theme"
 )
 
 // tokenModel is the in-app Hugging Face token setup screen. It validates the

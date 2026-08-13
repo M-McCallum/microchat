@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mitchcrum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/api"
 )
 
 type GenParams struct {

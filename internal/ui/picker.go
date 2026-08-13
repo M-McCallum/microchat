@@ -9,8 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/mitchcrum/microchat/internal/api"
-	"github.com/mitchcrum/microchat/internal/theme"
+	"github.com/M-McCallum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/theme"
 )
 
 const noRank = 1 << 30

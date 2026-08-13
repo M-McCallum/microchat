@@ -34,7 +34,7 @@ Works on macOS and Linux. Single static binary, no runtime deps.
 ## Install
 
 ```sh
-go install github.com/mitchcrum/microchat@latest
+go install github.com/M-McCallum/microchat@latest
 # or from a checkout:
 make install
 ```

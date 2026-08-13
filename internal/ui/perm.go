@@ -7,8 +7,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/mitchcrum/microchat/internal/theme"
-	"github.com/mitchcrum/microchat/internal/tools"
+	"github.com/M-McCallum/microchat/internal/theme"
+	"github.com/M-McCallum/microchat/internal/tools"
 )
 
 // permRequest is one filesystem grant the model's tool calls need: an access

@@ -7,8 +7,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/mitchcrum/microchat/internal/session"
-	"github.com/mitchcrum/microchat/internal/theme"
+	"github.com/M-McCallum/microchat/internal/session"
+	"github.com/M-McCallum/microchat/internal/theme"
 )
 
 func formatTokens(n int) string {

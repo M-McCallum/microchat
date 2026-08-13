@@ -8,8 +8,8 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/mitchcrum/microchat/internal/session"
-	"github.com/mitchcrum/microchat/internal/theme"
+	"github.com/M-McCallum/microchat/internal/session"
+	"github.com/M-McCallum/microchat/internal/theme"
 )
 
 type sessionItem struct{ s *session.Session }

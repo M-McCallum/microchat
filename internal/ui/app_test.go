@@ -16,10 +16,10 @@ import (
 	"github.com/charmbracelet/bubbles/cursor"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/mitchcrum/microchat/internal/api"
-	"github.com/mitchcrum/microchat/internal/config"
-	"github.com/mitchcrum/microchat/internal/session"
-	"github.com/mitchcrum/microchat/internal/tools"
+	"github.com/M-McCallum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/config"
+	"github.com/M-McCallum/microchat/internal/session"
+	"github.com/M-McCallum/microchat/internal/tools"
 )
 
 // drive feeds messages through the real Update loop, executing every

@@ -26,7 +26,7 @@ checksum:
 # Uncomment and point at a tap repo to publish via Homebrew:
 # brews:
 #   - repository:
-#       owner: mitchcrum
+#       owner: M-McCallum
 #       name: homebrew-tap
-#     homepage: https://github.com/mitchcrum/microchat
+#     homepage: https://github.com/M-McCallum/microchat
 #     description: TUI chat client for Hugging Face Inference Providers

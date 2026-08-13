@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/mitchcrum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/api"
 )
 
 // Tool is one callable function exposed to the model.

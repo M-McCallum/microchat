@@ -1,4 +1,4 @@
-module github.com/mitchcrum/microchat
+module github.com/M-McCallum/microchat
 
 go 1.25.7
 

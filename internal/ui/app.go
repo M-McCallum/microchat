@@ -10,11 +10,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/mitchcrum/microchat/internal/api"
-	"github.com/mitchcrum/microchat/internal/config"
-	"github.com/mitchcrum/microchat/internal/session"
-	"github.com/mitchcrum/microchat/internal/theme"
-	"github.com/mitchcrum/microchat/internal/tools"
+	"github.com/M-McCallum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/config"
+	"github.com/M-McCallum/microchat/internal/session"
+	"github.com/M-McCallum/microchat/internal/theme"
+	"github.com/M-McCallum/microchat/internal/tools"
 )
 
 type mode int

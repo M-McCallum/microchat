@@ -9,10 +9,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/mitchcrum/microchat/internal/api"
-	"github.com/mitchcrum/microchat/internal/config"
-	"github.com/mitchcrum/microchat/internal/session"
-	"github.com/mitchcrum/microchat/internal/ui"
+	"github.com/M-McCallum/microchat/internal/api"
+	"github.com/M-McCallum/microchat/internal/config"
+	"github.com/M-McCallum/microchat/internal/session"
+	"github.com/M-McCallum/microchat/internal/ui"
 )
 
 var version = "dev" // set via -ldflags "-X main.version=..."
